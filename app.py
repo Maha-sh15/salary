@@ -2,252 +2,341 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 from datetime import datetime, time, timedelta
+import calendar
 import io
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
-# إعدادات الصفحة
-st.set_page_config(page_title="نظام الرواتب والحضور والانصراف", layout="wide", page_icon="📊")
+st.set_page_config(page_title="نظام الرواتب والحضور - أفكار الريادة", layout="wide", page_icon="📊")
 
 st.markdown("""
 <style>
-    .main { direction: rtl; text-align: right; }
-    h1, h2, h3, p, div, label { direction: rtl; text-align: right; }
+    .main, .stApp { direction: rtl; text-align: right; }
+    h1, h2, h3, h4, p, div, label, span { direction: rtl; text-align: right; }
+    [data-testid="stDataFrame"] { direction: rtl; }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📊 نظام إدارة الحضور والانصراف وحساب رواتب الموظفات")
-st.write("ارفع ملف البصمة وملف بيانات الرواتب الأساسية لاستخراج كشف الحضور والخصومات وصافي الرواتب تلقائياً.")
+st.title("📊 نظام الحضور والانصراف والرواتب (وفق سياسة التأخير المعتمدة)")
 
-# --- الشريط الجانبي: إعدادات الدوام واللوائح ---
-st.sidebar.header("⚙️ إعدادات الدوام والخصومات")
-
-work_start_time = st.sidebar.time_input("وقت بداية الدوام الرسمي", value=time(8, 30))
-work_end_time = st.sidebar.time_input("وقت نهاية الدوام الرسمي", value=time(16, 30))
-grace_minutes = st.sidebar.number_input("فترة السماح للتأخير (بالدقائق)", min_value=0, max_value=60, value=15)
-working_days_month = st.sidebar.number_input("عدد أيام العمل في الشهر", min_value=20, max_value=31, value=26)
-daily_work_hours = st.sidebar.number_input("ساعات العمل اليومية", min_value=4.0, max_value=12.0, value=8.0, step=0.5)
+# --- الشريط الجانبي: إعدادات الدوام ---
+st.sidebar.header("⚙️ إعدادات الدوام والشهر")
+work_start_time = st.sidebar.time_input("وقت بداية الدوام الرسمي", value=time(13, 0))  # 1:00 PM حسب ملف البصمة
+work_end_time = st.sidebar.time_input("وقت نهاية الدوام الرسمي", value=time(21, 0))    # 9:00 PM
+thursday_end_time = st.sidebar.time_input("وقت نهاية دوام الخميس", value=time(20, 0)) # 8:00 PM حسب البصمة
 
 st.sidebar.markdown("---")
-st.sidebar.subheader("سياسة الخصم والإضافي")
-late_deduction_multiplier = st.sidebar.number_input("معامل خصم دقيقة التأخير (1 = نفس قيمة الدقيقة)", min_value=0.5, max_value=3.0, value=1.0, step=0.25)
-absence_day_multiplier = st.sidebar.number_input("خصم يوم الغياب بدون عذر (1 = يوم، 2 = يومين)", min_value=1.0, max_value=2.0, value=1.0, step=0.5)
-overtime_multiplier = st.sidebar.number_input("معامل الساعة الإضافية (نظام العمل = 1.5)", min_value=1.0, max_value=2.5, value=1.5, step=0.25)
-include_overtime = st.sidebar.checkbox("احتساب العمل الإضافي تلقائياً", value=False)
+st.sidebar.subheader("🗓️ نطاق الاحتساب الشهري")
+calc_mode = st.sidebar.radio("طريقة حساب أجر اليوم:", ["حسب أيام العمل الفعلية في الشهر (بدون جمعة وسبت)", "ثابت 30 يوم", "ثابت 26 يوم"])
+absence_multiplier = st.sidebar.number_input("معامل خصم يوم الغياب بدون عذر", min_value=1.0, max_value=2.0, value=1.0, step=0.5)
 
-# --- دالة إنشاء ملفات نموذجية للتحميل ---
-def generate_templates():
-    # نموذج ملف البصمة
-    att_sample = pd.DataFrame({
-        "الرقم الوظيفي": ["101", "101", "101", "101", "102", "102", "102", "102"],
-        "اسم الموظفة": ["نورا صالح", "نورا صالح", "نورا صالح", "نورا صالح", "مها العتيبي", "مها العتيبي", "مها العتيبي", "مها العتيبي"],
-        "التاريخ": ["2026-11-01", "2026-11-01", "2026-11-02", "2026-11-02", "2026-11-01", "2026-11-01", "2026-11-02", "2026-11-02"],
-        "الوقت": ["08:25:00", "16:35:00", "08:55:00", "16:30:00", "08:40:00", "16:30:00", "09:10:00", "17:00:00"]
-    })
-    
-    # نموذج ملف الرواتب الأساسية
-    emp_sample = pd.DataFrame({
-        "الرقم الوظيفي": ["101", "102"],
-        "اسم الموظفة": ["نورا صالح", "مها العتيبي"],
-        "المسمى الوظيفي": ["محصلة ديون", "مشرفة عمليات"],
-        "الراتب الأساسي": [4000, 5000],
-        "البدلات": [1000, 1500],
-        "أيام الغياب بدون عذر": [0, 1],
-        "مكافآت / حوافز": [500, 300],
-        "سلف / خصومات أخرى": [0, 200]
-    })
-    
-    out = io.BytesIO()
-    with pd.ExcelWriter(out, engine="openpyxl") as writer:
-        att_sample.to_excel(writer, sheet_name="سجل_البصمة", index=False)
-        emp_sample.to_excel(writer, sheet_name="بيانات_الموظفات", index=False)
-    return out.getvalue()
+# --- دالة قراءة ملف البصمة بجميع صيغه (بما فيها xls القديم) ---
+def load_fingerprint_file(uploaded_file):
+    name = uploaded_file.name.lower()
+    raw_bytes = uploaded_file.getvalue()
+    if name.endswith(".csv"):
+        for enc in ["utf-8-sig", "cp1256", "latin1"]:
+            try:
+                return pd.read_csv(io.BytesIO(raw_bytes), encoding=enc)
+            except Exception:
+                continue
+    elif name.endswith(".xls"):
+        try:
+            import xlrd
+            wb = xlrd.open_workbook(file_contents=raw_bytes, encoding_override="cp1256")
+            sheet = wb.sheet_by_index(0)
+            rows = [sheet.row_values(i) for i in range(sheet.nrows)]
+            return pd.DataFrame(rows[1:], columns=rows[0])
+        except Exception:
+            return pd.read_excel(io.BytesIO(raw_bytes))
+    return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl")
 
-with st.expander("📥 تحميل ملف نموذج جاهز (للتجربة أو التعديل عليه)"):
-    st.download_button(
-        label="تحميل نموذج الإكسل (البصمة + الرواتب)",
-        data=generate_templates(),
-        file_name="نموذج_الحضور_والرواتب.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
+# --- مصفوفة سياسة التأخير المعتمدة ---
+def get_late_deduction_pct(late_mins, late_rank):
+    """
+    حساب نسبة الخصم من اليومية بناءً على مدة التأخير وترتيب التأخير غير المعذور في الشهر:
+    - أقل من 15 د: (1: 0%, 2: 0%, 3: 0%, 4: 5%, 5: 10%, 6+: 20%)
+    - 15 إلى 30 د (أقل من 30 د): (1: 25%, 2: 50%, 3: 75%, 4+: 100%)
+    - أكثر من 30 د: (1: 30%, 2: 50%, 3+: 100%)
+    """
+    if late_mins <= 0 or late_rank <= 0:
+        return 0.0
 
-# --- رفع الملفات ---
-col1, col2 = st.columns(2)
-with col1:
-    att_file = st.file_uploader("1️⃣ ارفعي ملف البصمة (Excel أو CSV)", type=["xlsx", "xls", "csv"])
-with col2:
-    emp_file = st.file_uploader("2️⃣ ارفعي ملف بيانات الموظفات والرواتب (Excel أو CSV)", type=["xlsx", "xls", "csv"])
+    if late_mins < 15:
+        mapping = {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.05, 5: 0.10}
+        return mapping.get(late_rank, 0.20)
+    elif late_mins <= 30:
+        mapping = {1: 0.25, 2: 0.50, 3: 0.75}
+        return mapping.get(late_rank, 1.00)
+    else:
+        mapping = {1: 0.30, 2: 0.50}
+        return mapping.get(late_rank, 1.00)
 
-def read_uploaded_file(uploaded_file, sheet_hint=None):
-    if uploaded_file.name.endswith('.csv'):
-        return pd.read_csv(uploaded_file)
-    xls = pd.ExcelFile(uploaded_file)
-    if sheet_hint and sheet_hint in xls.sheet_names:
-        return pd.read_excel(uploaded_file, sheet_name=sheet_hint)
-    return pd.read_excel(uploaded_file, sheet_name=0)
+# --- 1. رفع ملف البصمة ---
+st.subheader("1️⃣ رفع ملف البصمة")
+att_file = st.file_uploader("ارفع ملف البصمة (بصمه.xls أو xlsx أو csv)", type=["xls", "xlsx", "csv"])
 
-if att_file and emp_file:
+if att_file:
     try:
-        df_att = read_uploaded_file(att_file, "سجل_البصمة")
-        df_emp = read_uploaded_file(emp_file, "بيانات_الموظفات")
+        df_raw = load_fingerprint_file(att_file)
+        df_raw.columns = [str(c).strip() for c in df_raw.columns]
 
-        st.success("تم تحميل الملفات بنجاح! يرجى مطابقة أسماء الأعمدة أدناه:")
+        # التعرف التلقائي على الأعمدة
+        col_name = "الإسم" if "الإسم" in df_raw.columns else df_raw.columns[0]
+        col_id = "رقم البصمه" if "رقم البصمه" in df_raw.columns else df_raw.columns[1]
+        col_dt = "التاريخ والوقت" if "التاريخ والوقت" in df_raw.columns else df_raw.columns[2]
 
-        # مطابقة الأعمدة بمرونة لتناسب أي جهاز بصمة
-        c1, c2, c3, c4 = st.columns(4)
-        att_cols = df_att.columns.tolist()
-        col_emp_id = c1.selectbox("عمود الرقم الوظيفي (البصمة)", att_cols, index=0)
-        col_emp_name = c2.selectbox("عمود اسم الموظفة (البصمة)", att_cols, index=min(1, len(att_cols)-1))
-        col_date = c3.selectbox("عمود التاريخ", att_cols, index=min(2, len(att_cols)-1))
-        col_time = c4.selectbox("عمود الوقت (أو التاريخ والوقت معاً)", att_cols, index=min(3, len(att_cols)-1))
+        df = df_raw[[col_name, col_id, col_dt]].copy()
+        df.columns = ["اسم_الموظفة", "رقم_البصمة", "التاريخ_والوقت"]
+        df["اسم_الموظفة"] = df["اسم_الموظفة"].astype(str).str.strip()
+        df["رقم_البصمة"] = df["رقم_البصمة"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
 
-        if st.button("🚀 معالجة الحضور وحساب الرواتب", type="primary"):
-            # تنظيف وتجهيز سجل البصمة
-            work_att = df_att[[col_emp_id, col_emp_name, col_date, col_time]].copy()
-            work_att.columns = ["emp_id", "emp_name", "raw_date", "raw_time"]
-            work_att["emp_id"] = work_att["emp_id"].astype(str).str.strip()
+        # تحويل التاريخ والوقت (صيغة يوم/شهر/سنة)
+        df["dt"] = pd.to_datetime(df["التاريخ_والوقت"], dayfirst=True, errors="coerce")
+        df = df.dropna(subset=["dt"])
+        df["التاريخ"] = df["dt"].dt.date
 
-            # دمج التاريخ والوقت ومعالجتهما
-            work_att["date_only"] = pd.to_datetime(work_att["raw_date"], errors="coerce").dt.date
-            
-            # استخراج الوقت سواء كان عمود وقت مستقل أو عمود DateTime كامل
-            parsed_time = pd.to_datetime(work_att["raw_time"].astype(str), errors="coerce")
-            work_att["time_only"] = parsed_time.dt.time
-            work_att = work_att.dropna(subset=["date_only", "time_only"])
+        # تحديد نطاق الشهر من الملف
+        min_dt, max_dt = df["dt"].min(), df["dt"].max()
+        year_val, month_val = min_dt.year, min_dt.month
+        _, last_day = calendar.monthrange(year_val, month_val)
 
-            # تجميع بصمات اليوم لكل موظفة: أول بصمة (دخول) وآخر بصمة (انصراف)
-            daily_logs = work_att.groupby(["emp_id", "date_only"]).agg(
-                اسم_الموظفة=("emp_name", "first"),
-                وقت_الدخول=("time_only", "min"),
-                وقت_الانصراف=("time_only", "max"),
-                عدد_البصمات=("time_only", "count")
-            ).reset_index()
+        c_d1, c_d2 = st.columns(2)
+        start_date = c_d1.date_input("بداية الفترة", value=datetime(year_val, month_val, 1).date())
+        end_date = c_d2.date_input("نهاية الفترة", value=datetime(year_val, month_val, last_day).date())
 
-            # حساب التأخير، الخروج المبكر، وساعات العمل الفعلية لكل يوم
-            def calc_daily_metrics(row):
-                dt_base = datetime.combine(row["date_only"], time(0, 0))
-                dt_in = datetime.combine(row["date_only"], row["وقت_الدخول"])
-                dt_out = datetime.combine(row["date_only"], row["وقت_الانصراف"])
-                
-                sched_start = datetime.combine(row["date_only"], work_start_time)
-                sched_end = datetime.combine(row["date_only"], work_end_time)
-                grace_limit = sched_start + timedelta(minutes=grace_minutes)
+        # توليد جميع أيام العمل (استبعاد الجمعة=4 والسبت=5)
+        all_days = pd.date_range(start_date, end_date, freq="D")
+        work_days = [d.date() for d in all_days if d.weekday() not in (4, 5)]
+        total_work_days_count = len(work_days)
 
-                # حساب التأخير بالدقائق (بعد تجاوز فترة السماح)
-                if dt_in > grace_limit:
-                    late_mins = int((dt_in - sched_start).total_seconds() // 60)
-                else:
-                    late_mins = 0
+        st.info(f"📅 عدد أيام العمل الرسمية في الفترة المحددة (بعد استبعاد الجمعة والسبت): **{total_work_days_count} يوم**")
 
-                # حالة بصمة واحدة فقط (نسيان بصمة الانصراف أو الدخول)
-                if row["عدد_البصمات"] == 1:
-                    early_leave_mins = 0
-                    worked_hours = 0.0
-                    overtime_mins = 0
-                    note = "بصمة واحدة فقط (يحتاج مراجعة)"
-                else:
-                    early_leave_mins = max(0, int((sched_end - dt_out).total_seconds() // 60))
-                    worked_hours = round((dt_out - dt_in).total_seconds() / 3600, 2)
-                    overtime_mins = max(0, int((dt_out - sched_end).total_seconds() // 60))
-                    note = "منتظم" if late_mins == 0 and early_leave_mins == 0 else (
-                        "تأخير صباحي" if late_mins > 0 and early_leave_mins == 0 else (
-                        "خروج مبكر" if late_mins == 0 and early_leave_mins > 0 else "تأخير + خروج مبكر"
-                    ))
+        # استخراج قائمة الموظفات الفريدة من البصمة
+        employees_df = df[["رقم_البصمة", "اسم_الموظفة"]].drop_duplicates().sort_values("رقم_البصمة").reset_index(drop=True)
 
-                return pd.Series([late_mins, early_leave_mins, worked_hours, overtime_mins, note])
+        # --- 2. جدول رواتب الموظفات المتفاوتة ---
+        st.subheader("2️⃣ بيانات رواتب الموظفات (عدّلي الراتب والبدلات والحوافز لكل موظفة)")
+        st.caption("يمكنكِ تعديل الأرقام مباشرة في الجدول أدناه أو لصقها من إكسل:")
 
-            daily_logs[["دقائق_التأخير", "دقائق_الخروج_المبكر", "ساعات_العمل", "دقائق_الإضافي", "الحالة"]] = daily_logs.apply(calc_daily_metrics, axis=1)
+        salary_template = employees_df.copy()
+        salary_template["الراتب الأساسي"] = 4000.0
+        salary_template["البدلات"] = 0.0
+        salary_template["حوافز / مكافآت"] = 0.0
+        salary_template["سلف / خصومات إضافية"] = 0.0
 
-            # تجميع ملخص الحضور الشهري لكل موظفة
-            att_summary = daily_logs.groupby("emp_id").agg(
-                أيام_الحضور=("date_only", "count"),
-                إجمالي_دقائق_التأخير=("دقائق_التأخير", "sum"),
-                إجمالي_خروج_مبكر=("دقائق_الخروج_المبكر", "sum"),
-                إجمالي_ساعات_العمل=("ساعات_العمل", "sum"),
-                إجمالي_دقائق_الإضافي=("دقائق_الإضافي", "sum"),
-                أيام_بصمة_ناقصة=("عدد_البصمات", lambda x: (x == 1).sum())
-            ).reset_index()
+        edited_salaries = st.data_editor(
+            salary_template,
+            num_rows="dynamic",
+            use_container_width=True,
+            key="salary_editor"
+        )
 
-            # --- دمج مع بيانات الرواتب الأساسية ---
-            df_emp["الرقم الوظيفي"] = df_emp["الرقم الوظيفي"].astype(str).str.strip()
-            payroll = pd.merge(df_emp, att_summary, left_on="الرقم الوظيفي", right_on="emp_id", how="left")
+        # --- 3. بناء سجل الحضور اليومي لجميع أيام العمل ---
+        # تجميع البصمات اليومية
+        punches_daily = df.groupby(["رقم_البصمة", "التاريخ"]).agg(
+            أول_بصمة=("dt", "min"),
+            آخر_بصمة=("dt", "max"),
+            عدد_البصمات=("dt", "count")
+        ).reset_index()
 
-            # تعبئة القيم الفارغة بالأصفار
-            fill_zeros = ["أيام_الحضور", "إجمالي_دقائق_التأخير", "إجمالي_خروج_مبكر", "إجمالي_ساعات_العمل", "إجمالي_دقائق_الإضافي", "أيام_بصمة_ناقصة"]
-            for col in fill_zeros:
-                payroll[col] = payroll[col].fillna(0)
+        # بناء شبكة كاملة (كل موظفة × كل يوم عمل) لاكتشاف الغياب تلقائياً
+        grid = []
+        for _, emp in edited_salaries.iterrows():
+            emp_id = str(emp["رقم_البصمة"]).strip()
+            emp_name = str(emp["اسم_الموظفة"]).strip()
+            for d in work_days:
+                grid.append({"رقم_البصمة": emp_id, "اسم_الموظفة": emp_name, "التاريخ": d})
+        df_grid = pd.DataFrame(grid)
 
-            for col in ["الراتب الأساسي", "البدلات", "أيام الغياب بدون عذر", "مكافآت / حوافز", "سلف / خصومات أخرى"]:
-                if col not in payroll.columns:
-                    payroll[col] = 0
-                payroll[col] = pd.to_numeric(payroll[col], errors="coerce").fillna(0)
+        daily_full = pd.merge(df_grid, punches_daily, on=["رقم_البصمة", "التاريخ"], how="left")
 
-            # المعادلات المالية
-            payroll["إجمالي الراتب"] = payroll["الراتب الأساسي"] + payroll["البدلات"]
-            payroll["أجر اليوم"] = (payroll["إجمالي الراتب"] / working_days_month).round(2)
-            payroll["أجر الساعة"] = (payroll["أجر اليوم"] / daily_work_hours).round(2)
-            payroll["أجر الدقيقة"] = (payroll["أجر الساعة"] / 60).round(4)
+        days_ar = {0: "الإثنين", 1: "الثلاثاء", 2: "الأربعاء", 3: "الخميس", 4: "الجمعة", 5: "السبت", 6: "الأحد"}
 
-            # حساب الخصومات والإضافي
-            payroll["إجمالي دقائق التأخير والانصراف"] = payroll["إجمالي_دقائق_التأخير"] + payroll["إجمالي_خروج_مبكر"]
-            payroll["خصم التأخير (ريال)"] = (payroll["إجمالي دقائق التأخير والانصراف"] * payroll["أجر الدقيقة"] * late_deduction_multiplier).round(2)
-            payroll["خصم الغياب (ريال)"] = (payroll["أيام الغياب بدون عذر"] * payroll["أجر اليوم"] * absence_day_multiplier).round(2)
-            
-            if include_overtime:
-                payroll["قيمة الإضافي (ريال)"] = ((payroll["إجمالي_دقائق_الإضافي"] / 60) * payroll["أجر الساعة"] * overtime_multiplier).round(2)
+        def analyze_day(row):
+            d = row["التاريخ"]
+            day_name = days_ar[d.weekday()]
+            sched_start = datetime.combine(d, work_start_time)
+            sched_end = datetime.combine(d, thursday_end_time if d.weekday() == 3 else work_end_time)
+
+            if pd.isna(row["عدد_البصمات"]):
+                return pd.Series([day_name, "-", "-", 0, 0, "غياب"])
+
+            t_in = row["أول_بصمة"]
+            t_out = row["آخر_بصمة"]
+            in_str = t_in.strftime("%I:%M:%S %p")
+            out_str = t_out.strftime("%I:%M:%S %p") if row["عدد_البصمات"] > 1 else "بصمة واحدة"
+
+            # حساب دقائق التأخير (أي دقيقة بعد وقت بداية الدوام)
+            if t_in > sched_start:
+                late_mins = int(np.ceil((t_in - sched_start).total_seconds() / 60.0))
             else:
-                payroll["قيمة الإضافي (ريال)"] = 0.0
+                late_mins = 0
 
-            payroll["إجمالي الاستحقاقات"] = (payroll["إجمالي الراتب"] + payroll["مكافآت / حوافز"] + payroll["قيمة الإضافي (ريال)"]).round(2)
-            payroll["إجمالي الاستقطاعات"] = (payroll["خصم التأخير (ريال)"] + payroll["خصم الغياب (ريال)"] + payroll["سلف / خصومات أخرى"]).round(2)
-            payroll["صافي الراتب المستحق"] = (payroll["إجمالي الاستحقاقات"] - payroll["إجمالي الاستقطاعات"]).round(2)
+            if row["عدد_البصمات"] == 1:
+                status = "تأخير + بصمة واحدة" if late_mins > 0 else "بصمة واحدة (ناقص انصراف)"
+            else:
+                status = "تأخير" if late_mins > 0 else "حضور منتظم"
 
-            # حذف العمود المكرر
-            payroll.drop(columns=["emp_id"], inplace=True, errors="ignore")
+            return pd.Series([day_name, in_str, out_str, int(row["عدد_البصمات"]), late_mins, status])
 
-            # عرض النتائج في الواجهة
-            st.subheader("💰 كشف الرواتب النهائي")
-            st.dataframe(payroll, use_container_width=True)
+        daily_full[["اليوم", "وقت_الدخول", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "الحالة_الأساسية"]] = daily_full.apply(analyze_day, axis=1)
 
-            st.subheader("📅 سجل الحضور والانصراف اليومي التفصيلي")
-            st.dataframe(daily_logs, use_container_width=True)
+        # --- 4. إدارة الأعذار (تأخير بعذر / غياب بعذر) ---
+        st.subheader("3️⃣ مراجعة التأخيرات والغيابات وتحديد الأعذار")
+        st.write("ضعي علامة (✓) في عمود **بعذر** لأي يوم تأخير أو غياب تم قبول عذره لإلغاء الخصم وإعادة ترتيب تسلسل التأخيرات تلقائياً:")
 
-            # --- تصدير ملف إكسل منسق باحترافية ---
-            output = io.BytesIO()
-            with pd.ExcelWriter(output, engine="openpyxl") as writer:
-                payroll.to_excel(writer, sheet_name="مسير_الرواتب", index=False)
-                daily_logs.to_excel(writer, sheet_name="سجل_الحضور_اليومي", index=False)
+        exceptions_mask = (daily_full["دقائق_التأخير"] > 0) | (daily_full["الحالة_الأساسية"] == "غياب")
+        df_exceptions = daily_full[exceptions_mask][
+            ["رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "وقت_الدخول", "وقت_الانصراف", "دقائق_التأخير", "الحالة_الأساسية"]
+        ].copy()
+        df_exceptions["بعذر"] = False
+        df_exceptions["ملاحظات العذر"] = ""
 
-                wb = writer.book
-                header_fill = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
-                header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-                border = Border(
-                    left=Side(style="thin", color="D9D9D9"),
-                    right=Side(style="thin", color="D9D9D9"),
-                    top=Side(style="thin", color="D9D9D9"),
-                    bottom=Side(style="thin", color="D9D9D9")
-                )
+        edited_exceptions = st.data_editor(
+            df_exceptions,
+            column_config={
+                "بعذر": st.column_config.CheckboxColumn("بعذر (إلغاء الخصم)", default=False),
+                "ملاحظات العذر": st.column_config.TextColumn("سبب العذر / ملاحظة")
+            },
+            disabled=["رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "وقت_الدخول", "وقت_الانصراف", "دقائق_التأخير", "الحالة_الأساسية"],
+            use_container_width=True,
+            key="excuses_editor"
+        )
 
-                for sheet_name in wb.sheetnames:
-                    ws = wb[sheet_name]
-                    ws.views.sheetView[0].rightToLeft = True
-                    for col in ws.columns:
-                        max_len = max(len(str(cell.value or "")) for cell in col)
-                        col_letter = openpyxl.utils.cell.get_column_letter(col[0].column)
-                        ws.column_dimensions[col_letter].width = max(max_len + 5, 14)
-                        for cell in col:
-                            cell.border = border
-                            cell.alignment = Alignment(horizontal="center", vertical="center")
-                            if cell.row == 1:
-                                cell.fill = header_fill
-                                cell.font = header_font
+        # دمج حالة الأعذار مع الجدول اليومي
+        daily_merged = pd.merge(
+            daily_full,
+            edited_exceptions[["رقم_البصمة", "التاريخ", "بعذر", "ملاحظات العذر"]],
+            on=["رقم_البصمة", "التاريخ"],
+            how="left"
+        )
+        daily_merged["بعذر"] = daily_merged["بعذر"].fillna(False)
+        daily_merged["ملاحظات العذر"] = daily_merged["ملاحظات العذر"].fillna("")
 
-            st.download_button(
-                label="📥 تحميل تقرير الرواتب والحضور الشامل (Excel)",
-                data=output.getvalue(),
-                file_name=f"كشف_الرواتب_والحضور_{datetime.now().strftime('%Y_%m')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        # حساب تسلسل التأخيرات غير المعذورة ونسبة الخصم لكل يوم حسب اللائحة
+        daily_merged = daily_merged.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
+        
+        unexcused_late_ranks = []
+        deduction_pcts = []
+        final_statuses = []
+
+        emp_late_counter = {}
+        for _, r in daily_merged.iterrows():
+            eid = r["رقم_البصمة"]
+            if eid not in emp_late_counter:
+                emp_late_counter[eid] = 0
+
+            st_base = r["الحالة_الأساسية"]
+            excused = bool(r["بعذر"])
+            l_mins = r["دقائق_التأخير"]
+
+            if st_base == "غياب":
+                unexcused_late_ranks.append(0)
+                if excused:
+                    deduction_pcts.append(0.0)
+                    final_statuses.append("غياب بعذر")
+                else:
+                    deduction_pcts.append(absence_multiplier)
+                    final_statuses.append("غياب بدون عذر")
+            elif l_mins > 0:
+                if excused:
+                    unexcused_late_ranks.append(0)
+                    deduction_pcts.append(0.0)
+                    final_statuses.append("تأخير بعذر")
+                else:
+                    emp_late_counter[eid] += 1
+                    rank = emp_late_counter[eid]
+                    pct = get_late_deduction_pct(l_mins, rank)
+                    unexcused_late_ranks.append(rank)
+                    deduction_pcts.append(pct)
+                    final_statuses.append(f"تأخير رقم ({rank}) - خصم {int(pct*100)}%")
+            else:
+                unexcused_late_ranks.append(0)
+                deduction_pcts.append(0.0)
+                final_statuses.append(st_base)
+
+        daily_merged["ترتيب_التأخير"] = unexcused_late_ranks
+        daily_merged["نسبة_الخصم_من_اليومية"] = deduction_pcts
+        daily_merged["الحالة_النهائية"] = final_statuses
+
+        # --- 5. احتساب مسير الرواتب النهائي ---
+        days_divisor = total_work_days_count if calc_mode.startswith("حسب") else (30 if "30" in calc_mode else 26)
+
+        # تجميع إحصائيات كل موظفة
+        emp_summary = daily_merged.groupby("رقم_البصمة").agg(
+            أيام_الحضور=("الحالة_الأساسية", lambda s: (s != "غياب").sum()),
+            غياب_بدون_عذر=("الحالة_النهائية", lambda s: (s == "غياب بدون عذر").sum()),
+            غياب_بعذر=("الحالة_النهائية", lambda s: (s == "غياب بعذر").sum()),
+            مرات_التأخير_بدون_عذر=("ترتيب_التأخير", lambda s: (s > 0).sum()),
+            مرات_التأخير_بعذر=("الحالة_النهائية", lambda s: (s == "تأخير بعذر").sum()),
+            إجمالي_دقائق_التأخير=("دقائق_التأخير", "sum"),
+            مجموع_نسب_خصم_التأخير=("نسبة_الخصم_من_اليومية", lambda s: s[daily_merged.loc[s.index, "الحالة_الأساسية"] != "غياب"].sum()),
+            أيام_بصمة_واحدة=("عدد_البصمات", lambda s: (s == 1).sum())
+        ).reset_index()
+
+        edited_salaries["رقم_البصمة"] = edited_salaries["رقم_البصمة"].astype(str).str.strip()
+        payroll = pd.merge(edited_salaries, emp_summary, on="رقم_البصمة", how="left")
+
+        payroll["إجمالي الراتب"] = payroll["الراتب الأساسي"] + payroll["البدلات"]
+        payroll["أجر اليوم"] = (payroll["إجمالي الراتب"] / days_divisor).round(2)
+        payroll["خصم التأخير (ريال)"] = (payroll["مجموع_نسب_خصم_التأخير"] * payroll["أجر اليوم"]).round(2)
+        payroll["خصم الغياب (ريال)"] = (payroll["غياب_بدون_عذر"] * payroll["أجر اليوم"] * absence_multiplier).round(2)
+        payroll["إجمالي الاستقطاعات"] = (payroll["خصم التأخير (ريال)"] + payroll["خصم الغياب (ريال)"] + payroll["سلف / خصومات إضافية"]).round(2)
+        payroll["صافي الراتب المستحق"] = (payroll["إجمالي الراتب"] + payroll["حوافز / مكافآت"] - payroll["إجمالي الاستقطاعات"]).round(2)
+
+        # تنسيق عمود نسبة الخصم للعرض في السجل اليومي
+        daily_export = daily_merged[[
+            "رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "وقت_الدخول", "وقت_الانصراف",
+            "عدد_البصمات", "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية",
+            "الحالة_النهائية", "ملاحظات العذر"
+        ]].copy()
+        daily_export["نسبة_الخصم_من_اليومية"] = (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
+
+        st.subheader("4️⃣ مسير الرواتب النهائي")
+        st.dataframe(payroll, use_container_width=True)
+
+        # --- 6. تصدير ملف إكسل منسق ---
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            payroll.to_excel(writer, sheet_name="مسير_الرواتب", index=False)
+            daily_export.to_excel(writer, sheet_name="سجل_الحضور_والخصومات", index=False)
+
+            wb = writer.book
+            hdr_fill = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
+            hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+            zebra_fill = PatternFill(start_color="F4F7FA", end_color="F4F7FA", fill_type="solid")
+            border = Border(
+                left=Side(style="thin", color="D9D9D9"),
+                right=Side(style="thin", color="D9D9D9"),
+                top=Side(style="thin", color="D9D9D9"),
+                bottom=Side(style="thin", color="D9D9D9")
             )
 
+            for sname in wb.sheetnames:
+                ws = wb[sname]
+                ws.views.sheetView[0].rightToLeft = True
+                ws.freeze_panes = "A2"
+                for col in ws.columns:
+                    max_len = max(len(str(c.value or "")) for c in col)
+                    col_let = openpyxl.utils.cell.get_column_letter(col[0].column)
+                    ws.column_dimensions[col_let].width = max(max_len + 5, 14)
+                    for c in col:
+                        c.border = border
+                        c.alignment = Alignment(horizontal="center", vertical="center")
+                        if c.row == 1:
+                            c.fill = hdr_fill
+                            c.font = hdr_font
+                        elif c.row % 2 == 1:
+                            c.fill = zebra_fill
+
+        st.download_button(
+            label="📥 تحميل تقرير الرواتب والحضور النهائي (Excel)",
+            data=output.getvalue(),
+            file_name=f"مسير_الرواتب_والحضور_{year_val}_{month_val:02d}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary"
+        )
+
     except Exception as e:
-        st.error(f"حدث خطأ أثناء معالجة الملفات: {e}")
+        st.error(f"حدث خطأ أثناء المعالجة: {e}")
