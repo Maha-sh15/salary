@@ -100,7 +100,6 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
         font_data = Font(name="Calibri", size=11, bold=False, color="000000")
         font_total = Font(name="Calibri", size=11, bold=True, color="000000")
 
-        # ألوان الأعمدة المطابقة للصورة
         col_header_colors = {
             1: ("8EA9DB", font_hdr_black),   # اسم الموظفة
             2: ("8EA9DB", font_hdr_black),   # الوظيفة
@@ -141,7 +140,6 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
             col_let = openpyxl.utils.cell.get_column_letter(col_idx)
             ws.column_dimensions[col_let].width = col_widths.get(col_idx, 14)
 
-            # تنسيق الهيدر
             h_cell = ws.cell(row=1, column=col_idx)
             hex_bg, h_font = col_header_colors[col_idx]
             h_cell.fill = PatternFill(start_color=hex_bg, end_color=hex_bg, fill_type="solid")
@@ -149,7 +147,6 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
             h_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             h_cell.border = cell_border
 
-            # تنسيق صفوف البيانات
             for r_idx in range(2, num_rows + 2):
                 d_cell = ws.cell(row=r_idx, column=col_idx)
                 d_cell.font = font_data
@@ -160,7 +157,6 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
                 if col_idx >= 3:
                     d_cell.number_format = "#,##0"
 
-            # صف الإجمالي السفلي
             t_cell = ws.cell(row=total_row_idx, column=col_idx)
             t_cell.font = font_total
             t_cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -231,7 +227,6 @@ if df_employees is not None:
     if "الوظيفة" not in df_employees.columns:
         df_employees["الوظيفة"] = "محصلة"
 
-    # دعم أسماء الأعمدة القديمة والجديدة
     if "الراتب_الاساسي" not in df_employees.columns:
         df_employees["الراتب_الاساسي"] = df_employees.get("الراتب_الأساسي", 0.0)
     if "بدل_مواصلات" not in df_employees.columns:
@@ -304,6 +299,34 @@ if att_file and df_employees is not None:
 
         st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل الفعلية: **{len(work_days)} يوم** | قسمة الأجر اليومي على: **{month_days_divisor} يوم**")
 
+        # ==========================================
+        # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير
+        # ==========================================
+        with st.expander("🛡️ خيارات الإعفاء الكامل من خصم الغياب والتأخير (لموظفين محددين)", expanded=True):
+            emp_name_options = df_employees["اسم_الموظفة_بالعربي"].tolist()
+            col_ex1, col_ex2 = st.columns(2)
+            with col_ex1:
+                exempt_abs_emps = st.multiselect(
+                    "إعفاء كامل من احتساب وخصم (الغياب) للموظفات:",
+                    options=emp_name_options,
+                    default=[],
+                    help="الموظفات المختارات هنا لن يُقرأ أو يُحتسب عليهن أي غياب في التقرير النهائي"
+                )
+            with col_ex2:
+                exempt_late_emps = st.multiselect(
+                    "إعفاء كامل من احتساب وخصم (التأخير) للموظفات:",
+                    options=emp_name_options,
+                    default=[],
+                    help="الموظفات المختارات هنا لن يُقرأ أو يُحتسب عليهن أي تأخير في التقرير النهائي"
+                )
+
+        exempt_abs_ids = set(
+            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_abs_emps)]["رقم_البصمة"].astype(str).str.strip()
+        )
+        exempt_late_ids = set(
+            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_late_emps)]["رقم_البصمة"].astype(str).str.strip()
+        )
+
         punches_daily = df.groupby(["رقم_البصمة", "التاريخ"]).agg(
             أول_بصمة=("dt", "min"),
             آخر_بصمة=("dt", "max"),
@@ -321,11 +344,15 @@ if att_file and df_employees is not None:
         days_ar = {0: "الإثنين", 1: "الثلاثاء", 2: "الأربعاء", 3: "الخميس", 4: "الجمعة", 5: "السبت", 6: "الأحد"}
 
         def analyze_day(row):
+            eid = str(row["رقم_البصمة"]).strip()
             d = row["التاريخ"]
             day_name = days_ar[d.weekday()]
             sched_start = datetime.combine(d, WORK_START_TIME)
 
+            # إذا كانت الموظفة معفاة من الغياب ولم تبصم، لا يُقرأ كغياب
             if pd.isna(row["عدد_البصمات"]):
+                if eid in exempt_abs_ids:
+                    return pd.Series([day_name, "-", "-", 0, 0, "معفاة من الغياب"])
                 return pd.Series([day_name, "-", "-", 0, 0, "غياب"])
 
             t_in = row["أول_بصمة"]
@@ -333,7 +360,10 @@ if att_file and df_employees is not None:
             in_str = t_in.strftime("%I:%M:%S %p")
             out_str = t_out.strftime("%I:%M:%S %p") if row["عدد_البصمات"] > 1 else "بصمة واحدة"
 
-            if t_in > sched_start:
+            # إذا كانت الموظفة معفاة من التأخير، لا تُقرأ دقائق التأخير (0)
+            if eid in exempt_late_ids:
+                late_mins = 0
+            elif t_in > sched_start:
                 diff_sec = (t_in - sched_start).total_seconds()
                 late_mins = int(np.ceil(diff_sec / 60.0))
             else:
@@ -350,9 +380,9 @@ if att_file and df_employees is not None:
         daily_full[res_cols] = daily_full.apply(analyze_day, axis=1)
 
         # ==========================================
-        # 3. مراجعة الأعذار (غياب بعذر / تأخير بعذر)
+        # 3. مراجعة الأعذار الفردية (غياب بعذر / تأخير بعذر)
         # ==========================================
-        st.subheader("3️⃣ مراجعة الأعذار (غياب بعذر / تأخير بعذر)")
+        st.subheader("3️⃣ مراجعة الأعذار الفردية (غياب بعذر / تأخير بعذر)")
         tab_abs, tab_late = st.tabs(["🚫 أيام الغياب (تحديد الغياب بعذر)", "⏰ أيام التأخير (تحديد التأخير بعذر)"])
 
         with tab_abs:
@@ -374,7 +404,7 @@ if att_file and df_employees is not None:
                     key="abs_excuses_editor"
                 )
             else:
-                st.success("✅ لا توجد أيام غياب مسجلة في هذه الفترة.")
+                st.success("✅ لا توجد أيام غياب غير معفاة في هذه الفترة.")
                 edited_abs = df_abs_exc
 
         with tab_late:
@@ -396,7 +426,7 @@ if att_file and df_employees is not None:
                     key="late_excuses_editor"
                 )
             else:
-                st.success("✅ لا توجد حالات تأخير مسجلة في هذه الفترة.")
+                st.success("✅ لا توجد حالات تأخير غير معفاة في هذه الفترة.")
                 edited_late = df_late_exc
 
         daily_merged = pd.merge(
@@ -424,24 +454,29 @@ if att_file and df_employees is not None:
         emp_late_counter = {}
 
         for _, r in daily_merged.iterrows():
-            eid = r["رقم_البصمة"]
+            eid = str(r["رقم_البصمة"]).strip()
             emp_late_counter.setdefault(eid, 0)
             st_base = r["الحالة_الأساسية"]
             abs_excused = bool(r["غياب_بعذر"])
             late_excused = bool(r["تأخير_بعذر"])
             l_mins = r["دقائق_التأخير"]
 
-            if st_base == "غياب":
+            if st_base == "معفاة من الغياب":
+                unexcused_ranks.append(0)
+                deduction_pcts.append(0.0)
+                late_brackets.append("none")
+                final_statuses.append("معفاة من الغياب")
+            elif st_base == "غياب":
                 unexcused_ranks.append(0)
                 late_brackets.append("none")
-                if abs_excused:
+                if abs_excused or eid in exempt_abs_ids:
                     deduction_pcts.append(0.0)
                     final_statuses.append("غياب بعذر")
                 else:
                     deduction_pcts.append(ABSENCE_MULTIPLIER)
                     final_statuses.append("غياب بدون عذر")
             elif l_mins > 0:
-                if late_excused:
+                if late_excused or eid in exempt_late_ids:
                     unexcused_ranks.append(0)
                     deduction_pcts.append(0.0)
                     late_brackets.append("excused")
@@ -471,7 +506,7 @@ if att_file and df_employees is not None:
         daily_merged["الحالة_النهائية"] = final_statuses
 
         # ==========================================
-        # 4. بناء مسير الرواتب مطابقاً للصورة تماماً
+        # 4. بناء مسير الرواتب
         # ==========================================
         payroll_rows = []
         for _, emp in df_employees.iterrows():
@@ -486,24 +521,35 @@ if att_file and df_employees is not None:
             total_entitled = basic_sal + trans_allow + house_allow
             daily_wage = round(total_entitled / month_days_divisor)
 
-            abs_days = int((emp_days["الحالة_النهائية"] == "غياب بدون عذر").sum())
-            abs_val = round(abs_days * daily_wage * ABSENCE_MULTIPLIER)
+            if eid in exempt_abs_ids:
+                abs_days = 0
+                abs_val = 0
+            else:
+                abs_days = int((emp_days["الحالة_النهائية"] == "غياب بدون عذر").sum())
+                abs_val = round(abs_days * daily_wage * ABSENCE_MULTIPLIER)
 
-            lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
-            lt15_count = int(len(lt15_df))
-            lt15_val = round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+            if eid in exempt_late_ids:
+                lt15_count, lt15_val = 0, 0
+                b15_30_count, b15_30_val = 0, 0
+                gt30_count, gt30_val = 0, 0
+                total_late_ded = 0
+            else:
+                lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
+                lt15_count = int(len(lt15_df))
+                lt15_val = round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
 
-            b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
-            b15_30_count = int(len(b15_30_df))
-            b15_30_val = round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+                b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
+                b15_30_count = int(len(b15_30_df))
+                b15_30_val = round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
 
-            gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
-            gt30_count = int(len(gt30_df))
-            gt30_val = round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+                gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
+                gt30_count = int(len(gt30_df))
+                gt30_val = round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
 
-            total_late_ded = lt15_val + b15_30_val + gt30_val
-            sal_after_late_abs = total_entitled - abs_val - total_late_ded
-            net_salary = sal_after_late_abs - violations_ded
+                total_late_ded = lt15_val + b15_30_val + gt30_val
+
+            sal_with_late_ded = round(total_entitled - abs_val - total_late_ded - violations_ded)
+            net_salary = round(total_entitled - abs_val - violations_ded)
 
             payroll_rows.append({
                 "اسم الموظفة": emp["اسم_الموظفة_بالعربي"],
@@ -524,7 +570,7 @@ if att_file and df_employees is not None:
                 "قيمة التأخير   ": gt30_val,
                 "اجمالي خصم التأخير": total_late_ded,
                 "خصم المخالفات": round(violations_ded),
-                "الراتب مع خصم التاخيرات": sal_after_late_abs,
+                "الراتب مع خصم التاخيرات": sal_with_late_ded,
                 "صافى الراتب": net_salary
             })
 
