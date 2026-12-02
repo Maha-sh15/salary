@@ -216,6 +216,9 @@ elif os.path.exists(DEFAULT_MASTER_FILE):
 else:
     st.warning("⚠️ لم يتم العثور على ملف بيانات الموظفات. يرجى رفعه أعلاه.")
 
+exempt_abs_ids = set()
+exempt_late_ids = set()
+
 if df_employees is not None:
     df_employees.columns = [str(c).strip() for c in df_employees.columns]
     df_employees["رقم_البصمة"] = df_employees["رقم_البصمة"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
@@ -266,6 +269,40 @@ if df_employees is not None:
     with st.expander("👁️ عرض بيانات الموظفات المعتمدة حالياً"):
         st.dataframe(df_employees, use_container_width=True)
 
+    # ==========================================
+    # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير
+    # الأسماء تؤخذ حصراً من ملف بيانات الموظفات (df_employees) وليس من ملف البصمة
+    # ==========================================
+    with st.expander("🛡️ خيارات الإعفاء الكامل من خصم الغياب والتأخير (حسب ملف بيانات الموظفات)", expanded=True):
+        master_names = [
+            name for name in dict.fromkeys(df_employees["اسم_الموظفة_بالعربي"].tolist())
+            if name and name.lower() != "nan"
+        ]
+        col_ex1, col_ex2 = st.columns(2)
+        with col_ex1:
+            exempt_abs_emps = st.multiselect(
+                "إعفاء كامل من احتساب وخصم (الغياب) للموظفات:",
+                options=master_names,
+                default=[],
+                key="exempt_abs_master_select",
+                help="الأسماء مأخوذة مباشرة من ملف بيانات الموظفات؛ المختارات هنا لن يُقرأ أو يُحتسب عليهن أي غياب"
+            )
+        with col_ex2:
+            exempt_late_emps = st.multiselect(
+                "إعفاء كامل من احتساب وخصم (التأخير) للموظفات:",
+                options=master_names,
+                default=[],
+                key="exempt_late_master_select",
+                help="الأسماء مأخوذة مباشرة من ملف بيانات الموظفات؛ المختارات هنا لن يُقرأ أو يُحتسب عليهن أي تأخير"
+            )
+
+        exempt_abs_ids = set(
+            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_abs_emps)]["رقم_البصمة"].astype(str).str.strip()
+        )
+        exempt_late_ids = set(
+            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_late_emps)]["رقم_البصمة"].astype(str).str.strip()
+        )
+
 st.subheader("2️⃣ رفع ملف البصمة الشهري")
 att_file = st.file_uploader("ارفع ملف البصمة (بصمه.xls أو xlsx أو csv)", type=["xls", "xlsx", "csv"])
 
@@ -298,34 +335,6 @@ if att_file and df_employees is not None:
         work_days = [d.date() for d in all_days if d.weekday() not in WEEKEND_DAYS]
 
         st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل الفعلية: **{len(work_days)} يوم** | قسمة الأجر اليومي على: **{month_days_divisor} يوم**")
-
-        # ==========================================
-        # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير
-        # ==========================================
-        with st.expander("🛡️ خيارات الإعفاء الكامل من خصم الغياب والتأخير (لموظفين محددين)", expanded=True):
-            emp_name_options = df_employees["اسم_الموظفة_بالعربي"].tolist()
-            col_ex1, col_ex2 = st.columns(2)
-            with col_ex1:
-                exempt_abs_emps = st.multiselect(
-                    "إعفاء كامل من احتساب وخصم (الغياب) للموظفات:",
-                    options=emp_name_options,
-                    default=[],
-                    help="الموظفات المختارات هنا لن يُقرأ أو يُحتسب عليهن أي غياب في التقرير النهائي"
-                )
-            with col_ex2:
-                exempt_late_emps = st.multiselect(
-                    "إعفاء كامل من احتساب وخصم (التأخير) للموظفات:",
-                    options=emp_name_options,
-                    default=[],
-                    help="الموظفات المختارات هنا لن يُقرأ أو يُحتسب عليهن أي تأخير في التقرير النهائي"
-                )
-
-        exempt_abs_ids = set(
-            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_abs_emps)]["رقم_البصمة"].astype(str).str.strip()
-        )
-        exempt_late_ids = set(
-            df_employees[df_employees["اسم_الموظفة_بالعربي"].isin(exempt_late_emps)]["رقم_البصمة"].astype(str).str.strip()
-        )
 
         punches_daily = df.groupby(["رقم_البصمة", "التاريخ"]).agg(
             أول_بصمة=("dt", "min"),
