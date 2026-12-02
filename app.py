@@ -62,6 +62,13 @@ def get_late_deduction_pct(late_mins, late_rank):
         return rules.get(late_rank, 1.00)
 
 
+def format_12h_ar(dt_val):
+    if pd.isna(dt_val):
+        return "-"
+    t_str = dt_val.strftime("%I:%M:%S %p")
+    return t_str.replace("AM", "ص").replace("PM", "م")
+
+
 def style_master_writer(writer):
     wb = writer.book
     ws = wb["بيانات_الموظفات"]
@@ -270,8 +277,7 @@ if df_employees is not None:
         st.dataframe(df_employees, use_container_width=True)
 
     # ==========================================
-    # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير
-    # الأسماء تؤخذ حصراً من ملف بيانات الموظفات (df_employees) وليس من ملف البصمة
+    # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير (من ملف بيانات الموظفات)
     # ==========================================
     with st.expander("🛡️ خيارات الإعفاء الكامل من خصم الغياب والتأخير (حسب ملف بيانات الموظفات)", expanded=True):
         master_names = [
@@ -318,9 +324,26 @@ if att_file and df_employees is not None:
         df = df_raw[[col_name, col_id, col_dt]].copy()
         df.columns = ["اسم_البصمة", "رقم_البصمة", "التاريخ_والوقت"]
         df["رقم_البصمة"] = df["رقم_البصمة"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
-        df["dt"] = pd.to_datetime(df["التاريخ_والوقت"], dayfirst=True, errors="coerce")
+        df["التاريخ_والوقت_النص"] = df["التاريخ_والوقت"].astype(str).str.strip()
+
+        # استخراج تنسيق التاريخ كما ورد في ملف البصمة الأصلي
+        df["تاريخ_البصمة_الأصلي"] = df["التاريخ_والوقت_النص"].str.split().str[0]
+
+        # تحليل التاريخ والوقت (يدعم تنسيق 12 ساعة ص/م و AM/PM)
+        dt_clean = (
+            df["التاريخ_والوقت_النص"]
+            .str.replace("ص", "AM", regex=False)
+            .str.replace("م", "PM", regex=False)
+        )
+        df["dt"] = pd.to_datetime(dt_clean, dayfirst=True, errors="coerce")
         df = df.dropna(subset=["dt"])
         df["التاريخ"] = df["dt"].dt.date
+
+        # تحديد تنسيق التاريخ السائد في ملف البصمة لاستخدامه للأيام التي لا توجد بها بصمة
+        sample_date_str = df["تاريخ_البصمة_الأصلي"].iloc[0] if len(df) > 0 else ""
+        date_sep = "/" if "/" in sample_date_str else "-"
+        first_part_len = len(sample_date_str.split(date_sep)[0]) if date_sep in sample_date_str else 2
+        default_date_fmt = f"%Y{date_sep}%m{date_sep}%d" if first_part_len == 4 else f"%d{date_sep}%m{date_sep}%Y"
 
         min_dt = df["dt"].min()
         year_val, month_val = min_dt.year, min_dt.month
@@ -336,19 +359,35 @@ if att_file and df_employees is not None:
 
         st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل الفعلية: **{len(work_days)} يوم** | قسمة الأجر اليومي على: **{month_days_divisor} يوم**")
 
-        punches_daily = df.groupby(["رقم_البصمة", "التاريخ"]).agg(
+        # الاحتفاظ بأول بصمة وآخر بصمة وتنسيق التاريخ الأصلي من البصمة
+        df_sorted = df.sort_values(["رقم_البصمة", "التاريخ", "dt"])
+        punches_daily = df_sorted.groupby(["رقم_البصمة", "التاريخ"]).agg(
             أول_بصمة=("dt", "min"),
             آخر_بصمة=("dt", "max"),
-            عدد_البصمات=("dt", "count")
+            عدد_البصمات=("dt", "count"),
+            تاريخ_البصمة=("تاريخ_البصمة_الأصلي", "first")
         ).reset_index()
 
         grid = []
         for _, emp in df_employees.iterrows():
             ar_name = emp["اسم_الموظفة_بالعربي"] if emp["اسم_الموظفة_بالعربي"] else emp["اسم_الموظفة_بالبصمة"]
             for d in work_days:
-                grid.append({"رقم_البصمة": str(emp["رقم_البصمة"]).strip(), "اسم_الموظفة": ar_name, "التاريخ": d})
+                grid.append({
+                    "رقم_البصمة": str(emp["رقم_البصمة"]).strip(),
+                    "اسم_الموظفة": ar_name,
+                    "التاريخ": d,
+                    "تاريخ_افتراضي": d.strftime(default_date_fmt)
+                })
         df_grid = pd.DataFrame(grid)
         daily_full = pd.merge(df_grid, punches_daily, on=["رقم_البصمة", "التاريخ"], how="left")
+        daily_full["تاريخ_العرض"] = daily_full["تاريخ_البصمة"].fillna(daily_full["تاريخ_افتراضي"])
+
+        # حساب الأجر اليومي لكل موظفة لإظهار قيمة الخصم المحددة في تبويب التأخير
+        daily_wage_map = {}
+        for _, emp in df_employees.iterrows():
+            eid_str = str(emp["رقم_البصمة"]).strip()
+            tot_sal = float(emp["الراتب_الاساسي"]) + float(emp["بدل_مواصلات"]) + float(emp["بدل_سكن"])
+            daily_wage_map[eid_str] = round(tot_sal / month_days_divisor)
 
         days_ar = {0: "الإثنين", 1: "الثلاثاء", 2: "الأربعاء", 3: "الخميس", 4: "الجمعة", 5: "السبت", 6: "الأحد"}
 
@@ -358,7 +397,6 @@ if att_file and df_employees is not None:
             day_name = days_ar[d.weekday()]
             sched_start = datetime.combine(d, WORK_START_TIME)
 
-            # إذا كانت الموظفة معفاة من الغياب ولم تبصم، لا يُقرأ كغياب
             if pd.isna(row["عدد_البصمات"]):
                 if eid in exempt_abs_ids:
                     return pd.Series([day_name, "-", "-", 0, 0, "معفاة من الغياب"])
@@ -366,10 +404,10 @@ if att_file and df_employees is not None:
 
             t_in = row["أول_بصمة"]
             t_out = row["آخر_بصمة"]
-            in_str = t_in.strftime("%I:%M:%S %p")
-            out_str = t_out.strftime("%I:%M:%S %p") if row["عدد_البصمات"] > 1 else "بصمة واحدة"
+            # تنسيق 12 ساعة (ص / م)
+            in_str = format_12h_ar(t_in)
+            out_str = format_12h_ar(t_out) if row["عدد_البصمات"] > 1 else "بصمة واحدة"
 
-            # إذا كانت الموظفة معفاة من التأخير، لا تُقرأ دقائق التأخير (0)
             if eid in exempt_late_ids:
                 late_mins = 0
             elif t_in > sched_start:
@@ -385,8 +423,35 @@ if att_file and df_employees is not None:
 
             return pd.Series([day_name, in_str, out_str, int(row["عدد_البصمات"]), late_mins, status])
 
-        res_cols = ["اليوم", "وقت_الدخول", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "الحالة_الأساسية"]
+        res_cols = ["اليوم", "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "الحالة_الأساسية"]
         daily_full[res_cols] = daily_full.apply(analyze_day, axis=1)
+
+        # حساب قيمة الخصم المبدئية لكل حالة تأخير (قبل تحديد الأعذار الفردية) لعرضها في تبويب التأخير
+        daily_full = daily_full.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
+        init_ranks, init_pcts, init_ded_vals = [], [], []
+        emp_init_counter = {}
+
+        for _, r in daily_full.iterrows():
+            eid = str(r["رقم_البصمة"]).strip()
+            emp_init_counter.setdefault(eid, 0)
+            l_mins = r["دقائق_التأخير"]
+            if l_mins > 0 and eid not in exempt_late_ids:
+                emp_init_counter[eid] += 1
+                rk = emp_init_counter[eid]
+                pct = get_late_deduction_pct(l_mins, rk)
+                d_wage = daily_wage_map.get(eid, 0)
+                val = round(pct * d_wage)
+                init_ranks.append(rk)
+                init_pcts.append(f"{int(pct*100)}%")
+                init_ded_vals.append(val)
+            else:
+                init_ranks.append(0)
+                init_pcts.append("0%")
+                init_ded_vals.append(0)
+
+        daily_full["ترتيب_التأخير_المبدئي"] = init_ranks
+        daily_full["نسبة_الخصم_المحددة"] = init_pcts
+        daily_full["قيمة_الخصم_المحددة"] = init_ded_vals
 
         # ==========================================
         # 3. مراجعة الأعذار الفردية (غياب بعذر / تأخير بعذر)
@@ -396,57 +461,81 @@ if att_file and df_employees is not None:
 
         with tab_abs:
             abs_mask = daily_full["الحالة_الأساسية"] == "غياب"
-            abs_cols = ["رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "الحالة_الأساسية"]
-            df_abs_exc = daily_full[abs_mask][abs_cols].copy()
+            abs_view_cols = ["رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض", "اليوم", "الحالة_الأساسية"]
+            df_abs_exc = daily_full[abs_mask][["التاريخ"] + abs_view_cols].copy()
+            df_abs_exc = df_abs_exc.rename(columns={"تاريخ_العرض": "تاريخ الغياب"})
             df_abs_exc["غياب_بعذر"] = False
             df_abs_exc["سبب_الغياب"] = ""
 
             if len(df_abs_exc) > 0:
-                edited_abs = st.data_editor(
-                    df_abs_exc,
+                display_abs_cols = ["رقم_البصمة", "اسم_الموظفة", "تاريخ الغياب", "اليوم", "الحالة_الأساسية", "غياب_بعذر", "سبب_الغياب"]
+                edited_abs_view = st.data_editor(
+                    df_abs_exc[display_abs_cols],
                     column_config={
                         "غياب_بعذر": st.column_config.CheckboxColumn("غياب بعذر (إلغاء الخصم)", default=False),
                         "سبب_الغياب": st.column_config.TextColumn("سبب الغياب / ملاحظة")
                     },
-                    disabled=abs_cols,
+                    disabled=["رقم_البصمة", "اسم_الموظفة", "تاريخ الغياب", "اليوم", "الحالة_الأساسية"],
                     use_container_width=True,
                     key="abs_excuses_editor"
                 )
+                df_abs_exc["غياب_بعذر"] = edited_abs_view["غياب_بعذر"].values
+                df_abs_exc["سبب_الغياب"] = edited_abs_view["سبب_الغياب"].values
             else:
                 st.success("✅ لا توجد أيام غياب غير معفاة في هذه الفترة.")
-                edited_abs = df_abs_exc
 
         with tab_late:
             late_mask = daily_full["دقائق_التأخير"] > 0
-            late_cols = ["رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "وقت_الدخول", "وقت_الانصراف", "دقائق_التأخير", "الحالة_الأساسية"]
-            df_late_exc = daily_full[late_mask][late_cols].copy()
+            late_source_cols = [
+                "التاريخ", "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض",
+                "وقت_الحضور", "دقائق_التأخير", "نسبة_الخصم_المحددة", "قيمة_الخصم_المحددة"
+            ]
+            df_late_exc = daily_full[late_mask][late_source_cols].copy()
+            df_late_exc = df_late_exc.rename(columns={
+                "تاريخ_العرض": "تاريخ التأخير",
+                "وقت_الحضور": "وقت الحضور (12 ساعة)",
+                "دقائق_التأخير": "عدد دقائق التأخير",
+                "نسبة_الخصم_المحددة": "نسبة الخصم",
+                "قيمة_الخصم_المحددة": "قيمة الخصم المحددة (ريال)"
+            })
             df_late_exc["تأخير_بعذر"] = False
             df_late_exc["سبب_التأخير"] = ""
 
             if len(df_late_exc) > 0:
-                edited_late = st.data_editor(
-                    df_late_exc,
+                display_late_cols = [
+                    "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
+                    "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
+                    "نسبة الخصم", "قيمة الخصم المحددة (ريال)",
+                    "تأخير_بعذر", "سبب_التأخير"
+                ]
+                edited_late_view = st.data_editor(
+                    df_late_exc[display_late_cols],
                     column_config={
                         "تأخير_بعذر": st.column_config.CheckboxColumn("تأخير بعذر (إلغاء الخصم)", default=False),
                         "سبب_التأخير": st.column_config.TextColumn("سبب التأخير / ملاحظة")
                     },
-                    disabled=late_cols,
+                    disabled=[
+                        "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
+                        "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
+                        "نسبة الخصم", "قيمة الخصم المحددة (ريال)"
+                    ],
                     use_container_width=True,
                     key="late_excuses_editor"
                 )
+                df_late_exc["تأخير_بعذر"] = edited_late_view["تأخير_بعذر"].values
+                df_late_exc["سبب_التأخير"] = edited_late_view["سبب_التأخير"].values
             else:
                 st.success("✅ لا توجد حالات تأخير غير معفاة في هذه الفترة.")
-                edited_late = df_late_exc
 
         daily_merged = pd.merge(
             daily_full,
-            edited_abs[["رقم_البصمة", "التاريخ", "غياب_بعذر", "سبب_الغياب"]],
+            df_abs_exc[["رقم_البصمة", "التاريخ", "غياب_بعذر", "سبب_الغياب"]],
             on=["رقم_البصمة", "التاريخ"],
             how="left"
         )
         daily_merged = pd.merge(
             daily_merged,
-            edited_late[["رقم_البصمة", "التاريخ", "تأخير_بعذر", "سبب_التأخير"]],
+            df_late_exc[["رقم_البصمة", "التاريخ", "تأخير_بعذر", "سبب_التأخير"]],
             on=["رقم_البصمة", "التاريخ"],
             how="left"
         )
@@ -585,13 +674,13 @@ if att_file and df_employees is not None:
 
         df_payroll_final = pd.DataFrame(payroll_rows)
 
-        export_cols = [
-            "رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم",
-            "وقت_الدخول", "وقت_الانصراف", "عدد_البصمات",
+        daily_export = daily_merged[[
+            "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض", "اليوم",
+            "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات",
             "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية",
             "الحالة_النهائية", "ملاحظات_العذر"
-        ]
-        daily_export = daily_merged[export_cols].copy()
+        ]].copy().rename(columns={"تاريخ_العرض": "التاريخ"})
+
         daily_export["نسبة_الخصم_من_اليومية"] = (
             (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
         )
