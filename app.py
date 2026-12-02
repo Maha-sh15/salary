@@ -48,32 +48,6 @@ def load_excel_or_csv(file_bytes, filename):
     return pd.read_excel(io.BytesIO(file_bytes), engine="openpyxl")
 
 
-def style_excel_writer(writer):
-    wb = writer.book
-    hdr_fill = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
-    hdr_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    zebra_fill = PatternFill(start_color="F4F7FA", end_color="F4F7FA", fill_type="solid")
-    thin = Side(style="thin", color="D9D9D9")
-    border = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-    for sname in wb.sheetnames:
-        ws = wb[sname]
-        ws.views.sheetView[0].rightToLeft = True
-        ws.freeze_panes = "A2"
-        for col in ws.columns:
-            max_len = max(len(str(c.value or "")) for c in col)
-            col_let = openpyxl.utils.cell.get_column_letter(col[0].column)
-            ws.column_dimensions[col_let].width = max(max_len + 5, 16)
-            for c in col:
-                c.border = border
-                c.alignment = Alignment(horizontal="center", vertical="center")
-                if c.row == 1:
-                    c.fill = hdr_fill
-                    c.font = hdr_font
-                elif c.row % 2 == 1:
-                    c.fill = zebra_fill
-
-
 def get_late_deduction_pct(late_mins, late_rank):
     if late_mins <= 0 or late_rank <= 0:
         return 0.0
@@ -86,6 +60,147 @@ def get_late_deduction_pct(late_mins, late_rank):
     else:
         rules = {1: 0.30, 2: 0.50}
         return rules.get(late_rank, 1.00)
+
+
+def style_master_writer(writer):
+    wb = writer.book
+    ws = wb["بيانات_الموظفات"]
+    ws.views.sheetView[0].rightToLeft = True
+    hdr_fill = PatternFill(start_color="8EA9DB", end_color="8EA9DB", fill_type="solid")
+    hdr_font = Font(name="Calibri", size=11, bold=True, color="000000")
+    thin = Side(style="thin", color="000000")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for col in ws.columns:
+        col_let = openpyxl.utils.cell.get_column_letter(col[0].column)
+        ws.column_dimensions[col_let].width = 22
+        for c in col:
+            c.border = border
+            c.alignment = Alignment(horizontal="center", vertical="center")
+            if c.row == 1:
+                c.fill = hdr_fill
+                c.font = hdr_font
+
+
+def build_formatted_payroll_excel(payroll_df, daily_df):
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        # Sheet 1: مسير الرواتب بالتنسيق المطلوب تماماً
+        payroll_df.to_excel(writer, sheet_name="مسير_الرواتب", index=False)
+        wb = writer.book
+        ws = wb["مسير_الرواتب"]
+        ws.views.sheetView[0].rightToLeft = True
+
+        thin = Side(style="thin", color="000000")
+        med = Side(style="medium", color="000000")
+        cell_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+        total_border = Border(left=thin, right=thin, top=med, bottom=med)
+
+        font_hdr_black = Font(name="Calibri", size=11, bold=True, color="000000")
+        font_hdr_white = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        font_data = Font(name="Calibri", size=11, bold=False, color="000000")
+        font_total = Font(name="Calibri", size=11, bold=True, color="000000")
+
+        # ألوان الأعمدة المطابقة للصورة
+        col_header_colors = {
+            1: ("8EA9DB", font_hdr_black),   # اسم الموظفة
+            2: ("8EA9DB", font_hdr_black),   # الوظيفة
+            3: ("8EA9DB", font_hdr_black),   # الراتب الاساسي
+            4: ("8EA9DB", font_hdr_black),   # عدد ايام الشهر
+            5: ("8EA9DB", font_hdr_black),   # بدل مواصلات
+            6: ("8EA9DB", font_hdr_black),   # بدل سكن
+            7: ("FFC000", font_hdr_black),   # إجمالى المستحق
+            8: ("8EA9DB", font_hdr_black),   # الأجر اليومى
+            9: ("C65911", font_hdr_black),   # عدد أيام الغياب
+            10: ("C65911", font_hdr_black),  # قيمة الغياب
+            11: ("F4B084", font_hdr_black),  # عدد مرات التأخير>١٥
+            12: ("F4B084", font_hdr_black),  # قيمة التأخير (>15)
+            13: ("F4B084", font_hdr_black),  # عدد مرات التأخير <١٥
+            14: ("F4B084", font_hdr_black),  # قيمة التأخير (<15)
+            15: ("F4B084", font_hdr_black),  # عدد مرات التأخير <٣٠
+            16: ("F4B084", font_hdr_black),  # قيمة التأخير (<30)
+            17: ("C65911", font_hdr_black),  # اجمالي خصم التأخير
+            18: ("C65911", font_hdr_black),  # خصم المخالفات
+            19: ("FF0000", font_hdr_white),  # الراتب مع خصم التاخيرات
+            20: ("00B050", font_hdr_black),  # صافى الراتب
+        }
+
+        fill_gold_soft = PatternFill(start_color="FFE699", end_color="FFE699", fill_type="solid")
+        fill_total_grey = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+
+        ws.row_dimensions[1].height = 36
+        num_rows = len(payroll_df)
+        total_row_idx = num_rows + 2
+
+        col_widths = {
+            1: 20, 2: 12, 3: 13, 4: 11, 5: 13, 6: 11, 7: 15, 8: 12,
+            9: 11, 10: 12, 11: 14, 12: 12, 13: 14, 14: 12, 15: 14, 16: 12,
+            17: 14, 18: 13, 19: 18, 20: 15
+        }
+
+        for col_idx in range(1, 21):
+            col_let = openpyxl.utils.cell.get_column_letter(col_idx)
+            ws.column_dimensions[col_let].width = col_widths.get(col_idx, 14)
+
+            # تنسيق الهيدر
+            h_cell = ws.cell(row=1, column=col_idx)
+            hex_bg, h_font = col_header_colors[col_idx]
+            h_cell.fill = PatternFill(start_color=hex_bg, end_color=hex_bg, fill_type="solid")
+            h_cell.font = h_font
+            h_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            h_cell.border = cell_border
+
+            # تنسيق صفوف البيانات
+            for r_idx in range(2, num_rows + 2):
+                d_cell = ws.cell(row=r_idx, column=col_idx)
+                d_cell.font = font_data
+                d_cell.alignment = Alignment(horizontal="center", vertical="center")
+                d_cell.border = cell_border
+                if col_idx == 7:
+                    d_cell.fill = fill_gold_soft
+                if col_idx >= 3:
+                    d_cell.number_format = "#,##0"
+
+            # صف الإجمالي السفلي
+            t_cell = ws.cell(row=total_row_idx, column=col_idx)
+            t_cell.font = font_total
+            t_cell.alignment = Alignment(horizontal="center", vertical="center")
+            t_cell.border = total_border
+            if col_idx == 1:
+                t_cell.value = "الاجمالي"
+                t_cell.fill = fill_total_grey
+            elif col_idx == 2:
+                t_cell.value = ""
+                t_cell.fill = fill_total_grey
+            elif col_idx == 7:
+                t_cell.value = f"=SUM({col_let}2:{col_let}{num_rows + 1})"
+                t_cell.fill = fill_gold_soft
+                t_cell.number_format = "#,##0"
+            else:
+                t_cell.value = f"=SUM({col_let}2:{col_let}{num_rows + 1})"
+                t_cell.fill = fill_total_grey
+                t_cell.number_format = "#,##0"
+
+        ws.row_dimensions[total_row_idx].height = 24
+
+        # Sheet 2: سجل الحضور التفصيلي
+        daily_df.to_excel(writer, sheet_name="سجل_الحضور_التفصيلي", index=False)
+        ws2 = wb["سجل_الحضور_التفصيلي"]
+        ws2.views.sheetView[0].rightToLeft = True
+        hdr2_fill = PatternFill(start_color="8EA9DB", end_color="8EA9DB", fill_type="solid")
+        for col in ws2.columns:
+            max_len = max(len(str(c.value or "")) for c in col)
+            c_let = openpyxl.utils.cell.get_column_letter(col[0].column)
+            ws2.column_dimensions[c_let].width = max(max_len + 4, 15)
+            for c in col:
+                c.border = cell_border
+                c.alignment = Alignment(horizontal="center", vertical="center")
+                if c.row == 1:
+                    c.fill = hdr2_fill
+                    c.font = font_hdr_black
+                else:
+                    c.font = font_data
+
+    return out.getvalue()
 
 
 st.subheader("1️⃣ ملف بيانات الموظفات والرواتب الأساسية")
@@ -112,28 +227,37 @@ if df_employees is not None:
     if "اسم_الموظفة_بالبصمة" not in df_employees.columns:
         df_employees["اسم_الموظفة_بالبصمة"] = ""
     if "اسم_الموظفة_بالعربي" not in df_employees.columns:
-        if "اسم_الموظفة" in df_employees.columns:
-            df_employees["اسم_الموظفة_بالعربي"] = df_employees["اسم_الموظفة"]
-        else:
-            df_employees["اسم_الموظفة_بالعربي"] = df_employees["اسم_الموظفة_بالبصمة"]
+        df_employees["اسم_الموظفة_بالعربي"] = df_employees.get("اسم_الموظفة", df_employees["اسم_الموظفة_بالبصمة"])
+    if "الوظيفة" not in df_employees.columns:
+        df_employees["الوظيفة"] = "محصلة"
+
+    # دعم أسماء الأعمدة القديمة والجديدة
+    if "الراتب_الاساسي" not in df_employees.columns:
+        df_employees["الراتب_الاساسي"] = df_employees.get("الراتب_الأساسي", 0.0)
+    if "بدل_مواصلات" not in df_employees.columns:
+        df_employees["بدل_مواصلات"] = df_employees.get("البدلات", 0.0)
+    if "بدل_سكن" not in df_employees.columns:
+        df_employees["بدل_سكن"] = 0.0
+    if "خصم_المخالفات" not in df_employees.columns:
+        df_employees["خصم_المخالفات"] = df_employees.get("سلف_وخصومات", 0.0)
 
     df_employees["اسم_الموظفة_بالبصمة"] = df_employees["اسم_الموظفة_بالبصمة"].astype(str).str.strip()
     df_employees["اسم_الموظفة_بالعربي"] = df_employees["اسم_الموظفة_بالعربي"].astype(str).str.strip()
+    df_employees["الوظيفة"] = df_employees["الوظيفة"].astype(str).str.strip()
 
-    num_cols = ["الراتب_الأساسي", "البدلات", "حوافز_ومكافآت", "سلف_وخصومات"]
-    for col in num_cols:
-        if col not in df_employees.columns:
-            df_employees[col] = 0.0
+    for col in ["الراتب_الاساسي", "بدل_مواصلات", "بدل_سكن", "خصم_المخالفات"]:
         df_employees[col] = pd.to_numeric(df_employees[col], errors="coerce").fillna(0.0)
 
-    ordered_master_cols = ["رقم_البصمة", "اسم_الموظفة_بالبصمة", "اسم_الموظفة_بالعربي", "الراتب_الأساسي", "البدلات", "حوافز_ومكافآت", "سلف_وخصومات"]
-    other_cols = [c for c in df_employees.columns if c not in ordered_master_cols]
-    df_employees = df_employees[ordered_master_cols + other_cols]
+    ordered_master_cols = [
+        "رقم_البصمة", "اسم_الموظفة_بالبصمة", "اسم_الموظفة_بالعربي",
+        "الوظيفة", "الراتب_الاساسي", "بدل_مواصلات", "بدل_سكن", "خصم_المخالفات"
+    ]
+    df_employees = df_employees[ordered_master_cols]
 
     master_buf = io.BytesIO()
     with pd.ExcelWriter(master_buf, engine="openpyxl") as writer:
         df_employees.to_excel(writer, sheet_name="بيانات_الموظفات", index=False)
-        style_excel_writer(writer)
+        style_master_writer(writer)
 
     with col_m2:
         st.write("")
@@ -170,15 +294,15 @@ if att_file and df_employees is not None:
         year_val, month_val = min_dt.year, min_dt.month
         _, last_day = calendar.monthrange(year_val, month_val)
 
-        c1, c2 = st.columns(2)
+        c1, c2, c3 = st.columns(3)
         start_date = c1.date_input("من تاريخ", value=datetime(year_val, month_val, 1).date())
         end_date = c2.date_input("إلى تاريخ", value=datetime(year_val, month_val, last_day).date())
+        month_days_divisor = c3.number_input("عدد أيام الشهر لحساب الأجر اليومي", min_value=1, max_value=31, value=30)
 
         all_days = pd.date_range(start_date, end_date, freq="D")
         work_days = [d.date() for d in all_days if d.weekday() not in WEEKEND_DAYS]
-        total_work_days = len(work_days)
 
-        st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل: **{total_work_days} يوم**")
+        st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل الفعلية: **{len(work_days)} يوم** | قسمة الأجر اليومي على: **{month_days_divisor} يوم**")
 
         punches_daily = df.groupby(["رقم_البصمة", "التاريخ"]).agg(
             أول_بصمة=("dt", "min"),
@@ -226,10 +350,9 @@ if att_file and df_employees is not None:
         daily_full[res_cols] = daily_full.apply(analyze_day, axis=1)
 
         # ==========================================
-        # 3. فصل اختيار الغياب بعذر عن التأخير بعذر
+        # 3. مراجعة الأعذار (غياب بعذر / تأخير بعذر)
         # ==========================================
-        st.subheader("3️⃣ مراجعة الأعذار (مفصولة إلى غياب بعذر وتأخير بعذر)")
-
+        st.subheader("3️⃣ مراجعة الأعذار (غياب بعذر / تأخير بعذر)")
         tab_abs, tab_late = st.tabs(["🚫 أيام الغياب (تحديد الغياب بعذر)", "⏰ أيام التأخير (تحديد التأخير بعذر)"])
 
         with tab_abs:
@@ -276,7 +399,6 @@ if att_file and df_employees is not None:
                 st.success("✅ لا توجد حالات تأخير مسجلة في هذه الفترة.")
                 edited_late = df_late_exc
 
-        # دمج نتائج الغياب بعذر والتأخير بعذر مع السجل اليومي
         daily_merged = pd.merge(
             daily_full,
             edited_abs[["رقم_البصمة", "التاريخ", "غياب_بعذر", "سبب_الغياب"]],
@@ -298,7 +420,7 @@ if att_file and df_employees is not None:
 
         daily_merged = daily_merged.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
 
-        unexcused_ranks, deduction_pcts, final_statuses = [], [], []
+        unexcused_ranks, deduction_pcts, final_statuses, late_brackets = [], [], [], []
         emp_late_counter = {}
 
         for _, r in daily_merged.iterrows():
@@ -311,6 +433,7 @@ if att_file and df_employees is not None:
 
             if st_base == "غياب":
                 unexcused_ranks.append(0)
+                late_brackets.append("none")
                 if abs_excused:
                     deduction_pcts.append(0.0)
                     final_statuses.append("غياب بعذر")
@@ -321,6 +444,7 @@ if att_file and df_employees is not None:
                 if late_excused:
                     unexcused_ranks.append(0)
                     deduction_pcts.append(0.0)
+                    late_brackets.append("excused")
                     final_statuses.append("تأخير بعذر")
                 else:
                     emp_late_counter[eid] += 1
@@ -328,54 +452,104 @@ if att_file and df_employees is not None:
                     pct = get_late_deduction_pct(l_mins, rank)
                     unexcused_ranks.append(rank)
                     deduction_pcts.append(pct)
+                    if l_mins < 15:
+                        late_brackets.append("lt15")
+                    elif l_mins <= 30:
+                        late_brackets.append("15to30")
+                    else:
+                        late_brackets.append("gt30")
                     final_statuses.append(f"تأخير رقم ({rank}) - خصم {int(pct*100)}%")
             else:
                 unexcused_ranks.append(0)
                 deduction_pcts.append(0.0)
+                late_brackets.append("none")
                 final_statuses.append(st_base)
 
         daily_merged["ترتيب_التأخير"] = unexcused_ranks
         daily_merged["نسبة_الخصم_من_اليومية"] = deduction_pcts
+        daily_merged["فئة_التأخير"] = late_brackets
         daily_merged["الحالة_النهائية"] = final_statuses
 
-        emp_summary = daily_merged.groupby("رقم_البصمة").agg(
-            أيام_الحضور=("الحالة_الأساسية", lambda s: (s != "غياب").sum()),
-            غياب_بدون_عذر=("الحالة_النهائية", lambda s: (s == "غياب بدون عذر").sum()),
-            غياب_بعذر=("الحالة_النهائية", lambda s: (s == "غياب بعذر").sum()),
-            مرات_التأخير_بدون_عذر=("ترتيب_التأخير", lambda s: (s > 0).sum()),
-            مرات_التأخير_بعذر=("الحالة_النهائية", lambda s: (s == "تأخير بعذر").sum()),
-            إجمالي_دقائق_التأخير=("دقائق_التأخير", "sum"),
-            مجموع_نسب_خصم_التأخير=("نسبة_الخصم_من_اليومية", lambda s: s[daily_merged.loc[s.index, "الحالة_الأساسية"] != "غياب"].sum()),
-            أيام_بصمة_واحدة=("عدد_البصمات", lambda s: (s == 1).sum())
-        ).reset_index()
+        # ==========================================
+        # 4. بناء مسير الرواتب مطابقاً للصورة تماماً
+        # ==========================================
+        payroll_rows = []
+        for _, emp in df_employees.iterrows():
+            eid = str(emp["رقم_البصمة"]).strip()
+            emp_days = daily_merged[daily_merged["رقم_البصمة"] == eid]
 
-        payroll_base = df_employees.drop(columns=["اسم_الموظفة_بالبصمة"], errors="ignore").rename(columns={"اسم_الموظفة_بالعربي": "اسم_الموظفة"})
+            basic_sal = float(emp["الراتب_الاساسي"])
+            trans_allow = float(emp["بدل_مواصلات"])
+            house_allow = float(emp["بدل_سكن"])
+            violations_ded = float(emp["خصم_المخالفات"])
 
-        payroll = pd.merge(payroll_base, emp_summary, on="رقم_البصمة", how="left")
-        payroll["إجمالي الراتب"] = payroll["الراتب_الأساسي"] + payroll["البدلات"]
-        payroll["أجر اليوم"] = (payroll["إجمالي الراتب"] / total_work_days).round(2)
-        payroll["خصم التأخير (ريال)"] = (payroll["مجموع_نسب_خصم_التأخير"] * payroll["أجر اليوم"]).round(2)
-        payroll["خصم الغياب (ريال)"] = (payroll["غياب_بدون_عذر"] * payroll["أجر اليوم"] * ABSENCE_MULTIPLIER).round(2)
-        payroll["إجمالي الاستقطاعات"] = (payroll["خصم التأخير (ريال)"] + payroll["خصم الغياب (ريال)"] + payroll["سلف_وخصومات"]).round(2)
-        payroll["صافي الراتب المستحق"] = (payroll["إجمالي الراتب"] + payroll["حوافز_ومكافآت"] - payroll["إجمالي الاستقطاعات"]).round(2)
+            total_entitled = basic_sal + trans_allow + house_allow
+            daily_wage = round(total_entitled / month_days_divisor)
 
-        export_cols = ["رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم", "وقت_الدخول", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية", "الحالة_النهائية", "ملاحظات_العذر"]
+            abs_days = int((emp_days["الحالة_النهائية"] == "غياب بدون عذر").sum())
+            abs_val = round(abs_days * daily_wage * ABSENCE_MULTIPLIER)
+
+            lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
+            lt15_count = int(len(lt15_df))
+            lt15_val = round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+
+            b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
+            b15_30_count = int(len(b15_30_df))
+            b15_30_val = round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+
+            gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
+            gt30_count = int(len(gt30_df))
+            gt30_val = round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+
+            total_late_ded = lt15_val + b15_30_val + gt30_val
+            sal_after_late_abs = total_entitled - abs_val - total_late_ded
+            net_salary = sal_after_late_abs - violations_ded
+
+            payroll_rows.append({
+                "اسم الموظفة": emp["اسم_الموظفة_بالعربي"],
+                "الوظيفة": emp["الوظيفة"],
+                "الراتب الاساسي": round(basic_sal),
+                "عدد ايام الشهر": int(month_days_divisor),
+                "بدل مواصلات": round(trans_allow),
+                "بدل سكن": round(house_allow),
+                "إجمالى المستحق": round(total_entitled),
+                "الأجر اليومى": daily_wage,
+                "عدد أيام الغياب": abs_days,
+                "قيمة الغياب": abs_val,
+                "عدد مرات التأخير>١٥": lt15_count,
+                "قيمة التأخير ": lt15_val,
+                "عدد مرات التأخير ١٥<": b15_30_count,
+                "قيمة التأخير  ": b15_30_val,
+                "عدد مرات التأخير ٣٠<": gt30_count,
+                "قيمة التأخير   ": gt30_val,
+                "اجمالي خصم التأخير": total_late_ded,
+                "خصم المخالفات": round(violations_ded),
+                "الراتب مع خصم التاخيرات": sal_after_late_abs,
+                "صافى الراتب": net_salary
+            })
+
+        df_payroll_final = pd.DataFrame(payroll_rows)
+
+        export_cols = [
+            "رقم_البصمة", "اسم_الموظفة", "التاريخ", "اليوم",
+            "وقت_الدخول", "وقت_الانصراف", "عدد_البصمات",
+            "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية",
+            "الحالة_النهائية", "ملاحظات_العذر"
+        ]
         daily_export = daily_merged[export_cols].copy()
-        daily_export["نسبة_الخصم_من_اليومية"] = (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
+        daily_export["نسبة_الخصم_من_اليومية"] = (
+            (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
+        )
 
         st.subheader("4️⃣ مسير الرواتب النهائي")
-        st.dataframe(payroll, use_container_width=True)
+        st.dataframe(df_payroll_final, use_container_width=True)
 
-        out_report = io.BytesIO()
-        with pd.ExcelWriter(out_report, engine="openpyxl") as writer:
-            payroll.to_excel(writer, sheet_name="مسير_الرواتب", index=False)
-            daily_export.to_excel(writer, sheet_name="سجل_الحضور_والخصومات", index=False)
-            style_excel_writer(writer)
+        excel_bytes = build_formatted_payroll_excel(df_payroll_final, daily_export)
 
         st.download_button(
-            label="📥 تحميل تقرير الرواتب والحضور الشامل (Excel)",
-            data=out_report.getvalue(),
-            file_name=f"مسير_الرواتب_والحضور_{year_val}_{month_val:02d}.xlsx",
+            label="📥 تحميل مسير الرواتب المنسق (Excel)",
+            data=excel_bytes,
+            file_name=f"مسير_الرواتب_{year_val}_{month_val:02d}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary"
         )
