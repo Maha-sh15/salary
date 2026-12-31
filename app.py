@@ -48,6 +48,17 @@ def load_excel_or_csv(file_bytes, filename):
     return pd.read_excel(io.BytesIO(file_bytes), engine="openpyxl")
 
 
+def get_late_bracket(late_mins):
+    if late_mins <= 0:
+        return "none"
+    elif late_mins < 15:
+        return "lt15"
+    elif late_mins <= 30:
+        return "15to30"
+    else:
+        return "gt30"
+
+
 def get_late_deduction_pct(late_mins, late_rank):
     if late_mins <= 0 or late_rank <= 0:
         return 0.0
@@ -404,7 +415,6 @@ if att_file and df_employees is not None:
 
             t_in = row["أول_بصمة"]
             t_out = row["آخر_بصمة"]
-            # تنسيق 12 ساعة (ص / م)
             in_str = format_12h_ar(t_in)
             out_str = format_12h_ar(t_out) if row["عدد_البصمات"] > 1 else "بصمة واحدة"
 
@@ -412,7 +422,7 @@ if att_file and df_employees is not None:
                 late_mins = 0
             elif t_in > sched_start:
                 diff_sec = (t_in - sched_start).total_seconds()
-                late_mins = int(np.ceil(diff_sec / 60.0))
+                late_mins = int(diff_sec // 60)
             else:
                 late_mins = 0
 
@@ -426,18 +436,19 @@ if att_file and df_employees is not None:
         res_cols = ["اليوم", "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "الحالة_الأساسية"]
         daily_full[res_cols] = daily_full.apply(analyze_day, axis=1)
 
-        # حساب قيمة الخصم المبدئية لكل حالة تأخير (قبل تحديد الأعذار الفردية) لعرضها في تبويب التأخير
+        # حساب قيمة الخصم المبدئية لكل فئة تأخير بشكل مستقل (قبل تحديد الأعذار الفردية)
         daily_full = daily_full.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
         init_ranks, init_pcts, init_ded_vals = [], [], []
         emp_init_counter = {}
 
         for _, r in daily_full.iterrows():
             eid = str(r["رقم_البصمة"]).strip()
-            emp_init_counter.setdefault(eid, 0)
+            emp_init_counter.setdefault(eid, {"lt15": 0, "15to30": 0, "gt30": 0})
             l_mins = r["دقائق_التأخير"]
             if l_mins > 0 and eid not in exempt_late_ids:
-                emp_init_counter[eid] += 1
-                rk = emp_init_counter[eid]
+                bracket = get_late_bracket(l_mins)
+                emp_init_counter[eid][bracket] += 1
+                rk = emp_init_counter[eid][bracket]
                 pct = get_late_deduction_pct(l_mins, rk)
                 d_wage = daily_wage_map.get(eid, 0)
                 val = round(pct * d_wage)
@@ -553,7 +564,7 @@ if att_file and df_employees is not None:
 
         for _, r in daily_merged.iterrows():
             eid = str(r["رقم_البصمة"]).strip()
-            emp_late_counter.setdefault(eid, 0)
+            emp_late_counter.setdefault(eid, {"lt15": 0, "15to30": 0, "gt30": 0})
             st_base = r["الحالة_الأساسية"]
             abs_excused = bool(r["غياب_بعذر"])
             late_excused = bool(r["تأخير_بعذر"])
@@ -580,17 +591,13 @@ if att_file and df_employees is not None:
                     late_brackets.append("excused")
                     final_statuses.append("تأخير بعذر")
                 else:
-                    emp_late_counter[eid] += 1
-                    rank = emp_late_counter[eid]
+                    bracket = get_late_bracket(l_mins)
+                    emp_late_counter[eid][bracket] += 1
+                    rank = emp_late_counter[eid][bracket]
                     pct = get_late_deduction_pct(l_mins, rank)
                     unexcused_ranks.append(rank)
                     deduction_pcts.append(pct)
-                    if l_mins < 15:
-                        late_brackets.append("lt15")
-                    elif l_mins <= 30:
-                        late_brackets.append("15to30")
-                    else:
-                        late_brackets.append("gt30")
+                    late_brackets.append(bracket)
                     final_statuses.append(f"تأخير رقم ({rank}) - خصم {int(pct*100)}%")
             else:
                 unexcused_ranks.append(0)
@@ -604,7 +611,7 @@ if att_file and df_employees is not None:
         daily_merged["الحالة_النهائية"] = final_statuses
 
         # ==========================================
-        # 4. بناء مسير الرواتب
+        # 4. بناء مسير الرواتب (نفس الأعمدة تماماً)
         # ==========================================
         payroll_rows = []
         for _, emp in df_employees.iterrows():
