@@ -393,7 +393,7 @@ if att_file and df_employees is not None:
         daily_full = pd.merge(df_grid, punches_daily, on=["رقم_البصمة", "التاريخ"], how="left")
         daily_full["تاريخ_العرض"] = daily_full["تاريخ_البصمة"].fillna(daily_full["تاريخ_افتراضي"])
 
-        # حساب الأجر اليومي لكل موظفة لإظهار قيمة الخصم المحددة في تبويب التأخير
+        # حساب الأجر اليومي لكل موظفة
         daily_wage_map = {}
         for _, emp in df_employees.iterrows():
             eid_str = str(emp["رقم_البصمة"]).strip()
@@ -611,7 +611,7 @@ if att_file and df_employees is not None:
         daily_merged["الحالة_النهائية"] = final_statuses
 
         # ==========================================
-        # 4. بناء مسير الرواتب (نفس الأعمدة تماماً)
+        # 4. بناء مسير الرواتب (نفس الأعمدة تماماً مع إصلاح الحساب)
         # ==========================================
         payroll_rows = []
         for _, emp in df_employees.iterrows():
@@ -641,20 +641,20 @@ if att_file and df_employees is not None:
             else:
                 lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
                 lt15_count = int(len(lt15_df))
-                lt15_val = round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+                lt15_val = int(round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
 
                 b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
                 b15_30_count = int(len(b15_30_df))
-                b15_30_val = round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+                b15_30_val = int(round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
 
                 gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
                 gt30_count = int(len(gt30_df))
-                gt30_val = round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum())
+                gt30_val = int(round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
 
                 total_late_ded = lt15_val + b15_30_val + gt30_val
 
             sal_with_late_ded = round(total_entitled - abs_val - total_late_ded - violations_ded)
-            net_salary = round(total_entitled - abs_val - violations_ded)
+            net_salary = round(total_entitled - abs_val - total_late_ded - violations_ded)
 
             payroll_rows.append({
                 "اسم الموظفة": emp["اسم_الموظفة_بالعربي"],
