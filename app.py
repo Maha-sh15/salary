@@ -102,7 +102,6 @@ def style_master_writer(writer):
 def build_formatted_payroll_excel(payroll_df, daily_df):
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
-        # Sheet 1: مسير الرواتب بالتنسيق المطلوب تماماً
         payroll_df.to_excel(writer, sheet_name="مسير_الرواتب", index=False)
         wb = writer.book
         ws = wb["مسير_الرواتب"]
@@ -119,26 +118,26 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
         font_total = Font(name="Calibri", size=11, bold=True, color="000000")
 
         col_header_colors = {
-            1: ("8EA9DB", font_hdr_black),   # اسم الموظفة
-            2: ("8EA9DB", font_hdr_black),   # الوظيفة
-            3: ("8EA9DB", font_hdr_black),   # الراتب الاساسي
-            4: ("8EA9DB", font_hdr_black),   # عدد ايام الشهر
-            5: ("8EA9DB", font_hdr_black),   # بدل مواصلات
-            6: ("8EA9DB", font_hdr_black),   # بدل سكن
-            7: ("FFC000", font_hdr_black),   # إجمالى المستحق
-            8: ("8EA9DB", font_hdr_black),   # الأجر اليومى
-            9: ("C65911", font_hdr_black),   # عدد أيام الغياب
-            10: ("C65911", font_hdr_black),  # قيمة الغياب
-            11: ("F4B084", font_hdr_black),  # عدد مرات التأخير>١٥
-            12: ("F4B084", font_hdr_black),  # قيمة التأخير (>15)
-            13: ("F4B084", font_hdr_black),  # عدد مرات التأخير <١٥
-            14: ("F4B084", font_hdr_black),  # قيمة التأخير (<15)
-            15: ("F4B084", font_hdr_black),  # عدد مرات التأخير <٣٠
-            16: ("F4B084", font_hdr_black),  # قيمة التأخير (<30)
-            17: ("C65911", font_hdr_black),  # اجمالي خصم التأخير
-            18: ("C65911", font_hdr_black),  # خصم المخالفات
-            19: ("FF0000", font_hdr_white),  # الراتب مع خصم التاخيرات
-            20: ("00B050", font_hdr_black),  # صافى الراتب
+            1: ("8EA9DB", font_hdr_black),
+            2: ("8EA9DB", font_hdr_black),
+            3: ("8EA9DB", font_hdr_black),
+            4: ("8EA9DB", font_hdr_black),
+            5: ("8EA9DB", font_hdr_black),
+            6: ("8EA9DB", font_hdr_black),
+            7: ("FFC000", font_hdr_black),
+            8: ("8EA9DB", font_hdr_black),
+            9: ("C65911", font_hdr_black),
+            10: ("C65911", font_hdr_black),
+            11: ("F4B084", font_hdr_black),
+            12: ("F4B084", font_hdr_black),
+            13: ("F4B084", font_hdr_black),
+            14: ("F4B084", font_hdr_black),
+            15: ("F4B084", font_hdr_black),
+            16: ("F4B084", font_hdr_black),
+            17: ("C65911", font_hdr_black),
+            18: ("C65911", font_hdr_black),
+            19: ("FF0000", font_hdr_white),
+            20: ("00B050", font_hdr_black),
         }
 
         fill_gold_soft = PatternFill(start_color="FFE699", end_color="FFE699", fill_type="solid")
@@ -196,7 +195,6 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
 
         ws.row_dimensions[total_row_idx].height = 24
 
-        # Sheet 2: سجل الحضور التفصيلي
         daily_df.to_excel(writer, sheet_name="سجل_الحضور_التفصيلي", index=False)
         ws2 = wb["سجل_الحضور_التفصيلي"]
         ws2.views.sheetView[0].rightToLeft = True
@@ -216,6 +214,60 @@ def build_formatted_payroll_excel(payroll_df, daily_df):
 
     return out.getvalue()
 
+
+def render_late_editor(df_slice, editor_key, title_note):
+    if len(df_slice) == 0:
+        st.success(f"✅ لا توجد حالات تأخير في هذه الفئة ({title_note}).")
+        out_df = df_slice[["رقم_البصمة", "التاريخ"]].copy()
+        out_df["تأخير_بعذر"] = False
+        out_df["سبب_التأخير"] = ""
+        return out_df
+
+    view_df = df_slice[[
+        "التاريخ", "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض",
+        "وقت_الحضور", "دقائق_التأخير", "نسبة_الخصم_المحددة", "قيمة_الخصم_المحددة"
+    ]].copy().rename(columns={
+        "تاريخ_العرض": "تاريخ التأخير",
+        "وقت_الحضور": "وقت الحضور (12 ساعة)",
+        "دقائق_التأخير": "عدد دقائق التأخير",
+        "نسبة_الخصم_المحددة": "نسبة الخصم",
+        "قيمة_الخصم_المحددة": "قيمة الخصم المحددة (ريال)"
+    })
+    view_df["تأخير_بعذر"] = False
+    view_df["سبب_التأخير"] = ""
+
+    display_cols = [
+        "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
+        "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
+        "نسبة الخصم", "قيمة الخصم المحددة (ريال)",
+        "تأخير_بعذر", "سبب_التأخير"
+    ]
+
+    edited = st.data_editor(
+        view_df[display_cols],
+        column_config={
+            "تأخير_بعذر": st.column_config.CheckboxColumn("تأخير بعذر (إلغاء الخصم)", default=False),
+            "سبب_التأخير": st.column_config.TextColumn("سبب التأخير / ملاحظة")
+        },
+        disabled=[
+            "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
+            "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
+            "نسبة الخصم", "قيمة الخصم المحددة (ريال)"
+        ],
+        use_container_width=True,
+        key=editor_key
+    )
+
+    out_df = df_slice[["رقم_البصمة", "التاريخ"]].copy()
+    out_df["تأخير_بعذر"] = edited["تأخير_بعذر"].values
+    out_df["سبب_التأخير"] = edited["سبب_التأخير"].values
+    return out_df
+
+
+if "payroll_approved" not in st.session_state:
+    st.session_state.payroll_approved = False
+if "approved_snapshot" not in st.session_state:
+    st.session_state.approved_snapshot = None
 
 st.subheader("1️⃣ ملف بيانات الموظفات والرواتب الأساسية")
 
@@ -287,9 +339,6 @@ if df_employees is not None:
     with st.expander("👁️ عرض بيانات الموظفات المعتمدة حالياً"):
         st.dataframe(df_employees, use_container_width=True)
 
-    # ==========================================
-    # خيارات إعفاء موظفين محددين من خصم الغياب والتأخير (من ملف بيانات الموظفات)
-    # ==========================================
     with st.expander("🛡️ خيارات الإعفاء الكامل من خصم الغياب والتأخير (حسب ملف بيانات الموظفات)", expanded=True):
         master_names = [
             name for name in dict.fromkeys(df_employees["اسم_الموظفة_بالعربي"].tolist())
@@ -301,16 +350,14 @@ if df_employees is not None:
                 "إعفاء كامل من احتساب وخصم (الغياب) للموظفات:",
                 options=master_names,
                 default=[],
-                key="exempt_abs_master_select",
-                help="الأسماء مأخوذة مباشرة من ملف بيانات الموظفات؛ المختارات هنا لن يُقرأ أو يُحتسب عليهن أي غياب"
+                key="exempt_abs_master_select"
             )
         with col_ex2:
             exempt_late_emps = st.multiselect(
                 "إعفاء كامل من احتساب وخصم (التأخير) للموظفات:",
                 options=master_names,
                 default=[],
-                key="exempt_late_master_select",
-                help="الأسماء مأخوذة مباشرة من ملف بيانات الموظفات؛ المختارات هنا لن يُقرأ أو يُحتسب عليهن أي تأخير"
+                key="exempt_late_master_select"
             )
 
         exempt_abs_ids = set(
@@ -336,11 +383,8 @@ if att_file and df_employees is not None:
         df.columns = ["اسم_البصمة", "رقم_البصمة", "التاريخ_والوقت"]
         df["رقم_البصمة"] = df["رقم_البصمة"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
         df["التاريخ_والوقت_النص"] = df["التاريخ_والوقت"].astype(str).str.strip()
-
-        # استخراج تنسيق التاريخ كما ورد في ملف البصمة الأصلي
         df["تاريخ_البصمة_الأصلي"] = df["التاريخ_والوقت_النص"].str.split().str[0]
 
-        # تحليل التاريخ والوقت (يدعم تنسيق 12 ساعة ص/م و AM/PM)
         dt_clean = (
             df["التاريخ_والوقت_النص"]
             .str.replace("ص", "AM", regex=False)
@@ -350,7 +394,6 @@ if att_file and df_employees is not None:
         df = df.dropna(subset=["dt"])
         df["التاريخ"] = df["dt"].dt.date
 
-        # تحديد تنسيق التاريخ السائد في ملف البصمة لاستخدامه للأيام التي لا توجد بها بصمة
         sample_date_str = df["تاريخ_البصمة_الأصلي"].iloc[0] if len(df) > 0 else ""
         date_sep = "/" if "/" in sample_date_str else "-"
         first_part_len = len(sample_date_str.split(date_sep)[0]) if date_sep in sample_date_str else 2
@@ -370,7 +413,6 @@ if att_file and df_employees is not None:
 
         st.info(f"🕒 الدوام: 1:00 م – 9:00 م (الخميس 8:00 م) | الإجازة: الجمعة والسبت | أيام العمل الفعلية: **{len(work_days)} يوم** | قسمة الأجر اليومي على: **{month_days_divisor} يوم**")
 
-        # الاحتفاظ بأول بصمة وآخر بصمة وتنسيق التاريخ الأصلي من البصمة
         df_sorted = df.sort_values(["رقم_البصمة", "التاريخ", "dt"])
         punches_daily = df_sorted.groupby(["رقم_البصمة", "التاريخ"]).agg(
             أول_بصمة=("dt", "min"),
@@ -393,7 +435,6 @@ if att_file and df_employees is not None:
         daily_full = pd.merge(df_grid, punches_daily, on=["رقم_البصمة", "التاريخ"], how="left")
         daily_full["تاريخ_العرض"] = daily_full["تاريخ_البصمة"].fillna(daily_full["تاريخ_افتراضي"])
 
-        # حساب الأجر اليومي لكل موظفة
         daily_wage_map = {}
         for _, emp in df_employees.iterrows():
             eid_str = str(emp["رقم_البصمة"]).strip()
@@ -436,9 +477,8 @@ if att_file and df_employees is not None:
         res_cols = ["اليوم", "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات", "دقائق_التأخير", "الحالة_الأساسية"]
         daily_full[res_cols] = daily_full.apply(analyze_day, axis=1)
 
-        # حساب قيمة الخصم المبدئية لكل فئة تأخير بشكل مستقل (قبل تحديد الأعذار الفردية)
         daily_full = daily_full.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
-        init_ranks, init_pcts, init_ded_vals = [], [], []
+        init_ranks, init_pcts, init_ded_vals, init_brackets = [], [], [], []
         emp_init_counter = {}
 
         for _, r in daily_full.iterrows():
@@ -452,23 +492,31 @@ if att_file and df_employees is not None:
                 pct = get_late_deduction_pct(l_mins, rk)
                 d_wage = daily_wage_map.get(eid, 0)
                 val = round(pct * d_wage)
+                init_brackets.append(bracket)
                 init_ranks.append(rk)
                 init_pcts.append(f"{int(pct*100)}%")
                 init_ded_vals.append(val)
             else:
+                init_brackets.append("none")
                 init_ranks.append(0)
                 init_pcts.append("0%")
                 init_ded_vals.append(0)
 
+        daily_full["فئة_التأخير_المبدئية"] = init_brackets
         daily_full["ترتيب_التأخير_المبدئي"] = init_ranks
         daily_full["نسبة_الخصم_المحددة"] = init_pcts
         daily_full["قيمة_الخصم_المحددة"] = init_ded_vals
 
         # ==========================================
-        # 3. مراجعة الأعذار الفردية (غياب بعذر / تأخير بعذر)
+        # 3. مراجعة الأعذار الفردية (مفصولة حسب الفئة)
         # ==========================================
         st.subheader("3️⃣ مراجعة الأعذار الفردية (غياب بعذر / تأخير بعذر)")
-        tab_abs, tab_late = st.tabs(["🚫 أيام الغياب (تحديد الغياب بعذر)", "⏰ أيام التأخير (تحديد التأخير بعذر)"])
+        tab_abs, tab_lt15, tab_15_30, tab_gt30 = st.tabs([
+            "🚫 الغياب",
+            "⏱️ تأخير أقل من 15 دقيقة",
+            "⏰ تأخير من 15 إلى 30 دقيقة",
+            "🚨 تأخير أكثر من 30 دقيقة"
+        ])
 
         with tab_abs:
             abs_mask = daily_full["الحالة_الأساسية"] == "غياب"
@@ -495,215 +543,227 @@ if att_file and df_employees is not None:
             else:
                 st.success("✅ لا توجد أيام غياب غير معفاة في هذه الفترة.")
 
-        with tab_late:
-            late_mask = daily_full["دقائق_التأخير"] > 0
-            late_source_cols = [
-                "التاريخ", "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض",
-                "وقت_الحضور", "دقائق_التأخير", "نسبة_الخصم_المحددة", "قيمة_الخصم_المحددة"
-            ]
-            df_late_exc = daily_full[late_mask][late_source_cols].copy()
-            df_late_exc = df_late_exc.rename(columns={
-                "تاريخ_العرض": "تاريخ التأخير",
-                "وقت_الحضور": "وقت الحضور (12 ساعة)",
-                "دقائق_التأخير": "عدد دقائق التأخير",
-                "نسبة_الخصم_المحددة": "نسبة الخصم",
-                "قيمة_الخصم_المحددة": "قيمة الخصم المحددة (ريال)"
-            })
-            df_late_exc["تأخير_بعذر"] = False
-            df_late_exc["سبب_التأخير"] = ""
+        with tab_lt15:
+            df_lt15_exc = render_late_editor(
+                daily_full[daily_full["فئة_التأخير_المبدئية"] == "lt15"],
+                editor_key="late_lt15_editor",
+                title_note="أقل من 15 دقيقة"
+            )
 
-            if len(df_late_exc) > 0:
-                display_late_cols = [
-                    "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
-                    "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
-                    "نسبة الخصم", "قيمة الخصم المحددة (ريال)",
-                    "تأخير_بعذر", "سبب_التأخير"
-                ]
-                edited_late_view = st.data_editor(
-                    df_late_exc[display_late_cols],
-                    column_config={
-                        "تأخير_بعذر": st.column_config.CheckboxColumn("تأخير بعذر (إلغاء الخصم)", default=False),
-                        "سبب_التأخير": st.column_config.TextColumn("سبب التأخير / ملاحظة")
-                    },
-                    disabled=[
-                        "رقم_البصمة", "اسم_الموظفة", "تاريخ التأخير",
-                        "وقت الحضور (12 ساعة)", "عدد دقائق التأخير",
-                        "نسبة الخصم", "قيمة الخصم المحددة (ريال)"
-                    ],
-                    use_container_width=True,
-                    key="late_excuses_editor"
-                )
-                df_late_exc["تأخير_بعذر"] = edited_late_view["تأخير_بعذر"].values
-                df_late_exc["سبب_التأخير"] = edited_late_view["سبب_التأخير"].values
-            else:
-                st.success("✅ لا توجد حالات تأخير غير معفاة في هذه الفترة.")
+        with tab_15_30:
+            df_15_30_exc = render_late_editor(
+                daily_full[daily_full["فئة_التأخير_المبدئية"] == "15to30"],
+                editor_key="late_15_30_editor",
+                title_note="من 15 إلى 30 دقيقة"
+            )
 
-        daily_merged = pd.merge(
-            daily_full,
-            df_abs_exc[["رقم_البصمة", "التاريخ", "غياب_بعذر", "سبب_الغياب"]],
-            on=["رقم_البصمة", "التاريخ"],
-            how="left"
+        with tab_gt30:
+            df_gt30_exc = render_late_editor(
+                daily_full[daily_full["فئة_التأخير_المبدئية"] == "gt30"],
+                editor_key="late_gt30_editor",
+                title_note="أكثر من 30 دقيقة"
+            )
+
+        df_late_all_exc = pd.concat([df_lt15_exc, df_15_30_exc, df_gt30_exc], ignore_index=True)
+
+        # ==========================================
+        # اعتماد المراجعة قبل تنفيذ الحساب النهائي للرواتب
+        # ==========================================
+        st.markdown("---")
+        confirm_review = st.checkbox(
+            "أقرّ بأنني راجعتُ الغياب والأعذار في الخانات الثلاث للتأخير (أقل من 15، 15–30، أكثر من 30) وأوافق على اعتمادها.",
+            key="confirm_review_checkbox"
         )
-        daily_merged = pd.merge(
-            daily_merged,
-            df_late_exc[["رقم_البصمة", "التاريخ", "تأخير_بعذر", "سبب_التأخير"]],
-            on=["رقم_البصمة", "التاريخ"],
-            how="left"
-        )
+        col_btn1, col_btn2 = st.columns([1, 3])
+        with col_btn1:
+            approve_clicked = st.button(
+                "✅ اعتماد وتنفيذ الحساب النهائي للرواتب",
+                type="primary",
+                disabled=not confirm_review
+            )
+        with col_btn2:
+            if st.session_state.payroll_approved:
+                if st.button("🔄 إعادة فتح المراجعة للتعديل"):
+                    st.session_state.payroll_approved = False
+                    st.session_state.approved_snapshot = None
+                    st.rerun()
 
-        daily_merged["غياب_بعذر"] = daily_merged["غياب_بعذر"].fillna(False)
-        daily_merged["تأخير_بعذر"] = daily_merged["تأخير_بعذر"].fillna(False)
-        daily_merged["ملاحظات_العذر"] = (
-            daily_merged["سبب_الغياب"].fillna("") + daily_merged["سبب_التأخير"].fillna("")
-        ).str.strip()
+        if approve_clicked:
+            daily_merged = pd.merge(
+                daily_full,
+                df_abs_exc[["رقم_البصمة", "التاريخ", "غياب_بعذر", "سبب_الغياب"]],
+                on=["رقم_البصمة", "التاريخ"],
+                how="left"
+            )
+            daily_merged = pd.merge(
+                daily_merged,
+                df_late_all_exc[["رقم_البصمة", "التاريخ", "تأخير_بعذر", "سبب_التأخير"]],
+                on=["رقم_البصمة", "التاريخ"],
+                how="left"
+            )
 
-        daily_merged = daily_merged.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
+            daily_merged["غياب_بعذر"] = daily_merged["غياب_بعذر"].fillna(False)
+            daily_merged["تأخير_بعذر"] = daily_merged["تأخير_بعذر"].fillna(False)
+            daily_merged["ملاحظات_العذر"] = (
+                daily_merged["سبب_الغياب"].fillna("") + daily_merged["سبب_التأخير"].fillna("")
+            ).str.strip()
 
-        unexcused_ranks, deduction_pcts, final_statuses, late_brackets = [], [], [], []
-        emp_late_counter = {}
+            daily_merged = daily_merged.sort_values(["رقم_البصمة", "التاريخ"]).reset_index(drop=True)
 
-        for _, r in daily_merged.iterrows():
-            eid = str(r["رقم_البصمة"]).strip()
-            emp_late_counter.setdefault(eid, {"lt15": 0, "15to30": 0, "gt30": 0})
-            st_base = r["الحالة_الأساسية"]
-            abs_excused = bool(r["غياب_بعذر"])
-            late_excused = bool(r["تأخير_بعذر"])
-            l_mins = r["دقائق_التأخير"]
+            unexcused_ranks, deduction_pcts, final_statuses, late_brackets = [], [], [], []
+            emp_late_counter = {}
 
-            if st_base == "معفاة من الغياب":
-                unexcused_ranks.append(0)
-                deduction_pcts.append(0.0)
-                late_brackets.append("none")
-                final_statuses.append("معفاة من الغياب")
-            elif st_base == "غياب":
-                unexcused_ranks.append(0)
-                late_brackets.append("none")
-                if abs_excused or eid in exempt_abs_ids:
-                    deduction_pcts.append(0.0)
-                    final_statuses.append("غياب بعذر")
-                else:
-                    deduction_pcts.append(ABSENCE_MULTIPLIER)
-                    final_statuses.append("غياب بدون عذر")
-            elif l_mins > 0:
-                if late_excused or eid in exempt_late_ids:
+            for _, r in daily_merged.iterrows():
+                eid = str(r["رقم_البصمة"]).strip()
+                emp_late_counter.setdefault(eid, {"lt15": 0, "15to30": 0, "gt30": 0})
+                st_base = r["الحالة_الأساسية"]
+                abs_excused = bool(r["غياب_بعذر"])
+                late_excused = bool(r["تأخير_بعذر"])
+                l_mins = r["دقائق_التأخير"]
+
+                if st_base == "معفاة من الغياب":
                     unexcused_ranks.append(0)
                     deduction_pcts.append(0.0)
-                    late_brackets.append("excused")
-                    final_statuses.append("تأخير بعذر")
+                    late_brackets.append("none")
+                    final_statuses.append("معفاة من الغياب")
+                elif st_base == "غياب":
+                    unexcused_ranks.append(0)
+                    late_brackets.append("none")
+                    if abs_excused or eid in exempt_abs_ids:
+                        deduction_pcts.append(0.0)
+                        final_statuses.append("غياب بعذر")
+                    else:
+                        deduction_pcts.append(ABSENCE_MULTIPLIER)
+                        final_statuses.append("غياب بدون عذر")
+                elif l_mins > 0:
+                    if late_excused or eid in exempt_late_ids:
+                        unexcused_ranks.append(0)
+                        deduction_pcts.append(0.0)
+                        late_brackets.append("excused")
+                        final_statuses.append("تأخير بعذر")
+                    else:
+                        bracket = get_late_bracket(l_mins)
+                        emp_late_counter[eid][bracket] += 1
+                        rank = emp_late_counter[eid][bracket]
+                        pct = get_late_deduction_pct(l_mins, rank)
+                        unexcused_ranks.append(rank)
+                        deduction_pcts.append(pct)
+                        late_brackets.append(bracket)
+                        final_statuses.append(f"تأخير رقم ({rank}) - خصم {int(pct*100)}%")
                 else:
-                    bracket = get_late_bracket(l_mins)
-                    emp_late_counter[eid][bracket] += 1
-                    rank = emp_late_counter[eid][bracket]
-                    pct = get_late_deduction_pct(l_mins, rank)
-                    unexcused_ranks.append(rank)
-                    deduction_pcts.append(pct)
-                    late_brackets.append(bracket)
-                    final_statuses.append(f"تأخير رقم ({rank}) - خصم {int(pct*100)}%")
-            else:
-                unexcused_ranks.append(0)
-                deduction_pcts.append(0.0)
-                late_brackets.append("none")
-                final_statuses.append(st_base)
+                    unexcused_ranks.append(0)
+                    deduction_pcts.append(0.0)
+                    late_brackets.append("none")
+                    final_statuses.append(st_base)
 
-        daily_merged["ترتيب_التأخير"] = unexcused_ranks
-        daily_merged["نسبة_الخصم_من_اليومية"] = deduction_pcts
-        daily_merged["فئة_التأخير"] = late_brackets
-        daily_merged["الحالة_النهائية"] = final_statuses
+            daily_merged["ترتيب_التأخير"] = unexcused_ranks
+            daily_merged["نسبة_الخصم_من_اليومية"] = deduction_pcts
+            daily_merged["فئة_التأخير"] = late_brackets
+            daily_merged["الحالة_النهائية"] = final_statuses
+
+            payroll_rows = []
+            for _, emp in df_employees.iterrows():
+                eid = str(emp["رقم_البصمة"]).strip()
+                emp_days = daily_merged[daily_merged["رقم_البصمة"] == eid]
+
+                basic_sal = float(emp["الراتب_الاساسي"])
+                trans_allow = float(emp["بدل_مواصلات"])
+                house_allow = float(emp["بدل_سكن"])
+                violations_ded = float(emp["خصم_المخالفات"])
+
+                total_entitled = basic_sal + trans_allow + house_allow
+                daily_wage = round(total_entitled / month_days_divisor)
+
+                if eid in exempt_abs_ids:
+                    abs_days = 0
+                    abs_val = 0
+                else:
+                    abs_days = int((emp_days["الحالة_النهائية"] == "غياب بدون عذر").sum())
+                    abs_val = round(abs_days * daily_wage * ABSENCE_MULTIPLIER)
+
+                if eid in exempt_late_ids:
+                    lt15_count, lt15_val = 0, 0
+                    b15_30_count, b15_30_val = 0, 0
+                    gt30_count, gt30_val = 0, 0
+                    total_late_ded = 0
+                else:
+                    lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
+                    lt15_count = int(len(lt15_df))
+                    lt15_val = int(round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
+
+                    b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
+                    b15_30_count = int(len(b15_30_df))
+                    b15_30_val = int(round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
+
+                    gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
+                    gt30_count = int(len(gt30_df))
+                    gt30_val = int(round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
+
+                    total_late_ded = lt15_val + b15_30_val + gt30_val
+
+                sal_with_late_ded = round(total_entitled - abs_val - total_late_ded - violations_ded)
+                net_salary = round(total_entitled - abs_val - total_late_ded - violations_ded)
+
+                payroll_rows.append({
+                    "اسم الموظفة": emp["اسم_الموظفة_بالعربي"],
+                    "الوظيفة": emp["الوظيفة"],
+                    "الراتب الاساسي": round(basic_sal),
+                    "عدد ايام الشهر": int(month_days_divisor),
+                    "بدل مواصلات": round(trans_allow),
+                    "بدل سكن": round(house_allow),
+                    "إجمالى المستحق": round(total_entitled),
+                    "الأجر اليومى": daily_wage,
+                    "عدد أيام الغياب": abs_days,
+                    "قيمة الغياب": abs_val,
+                    "عدد مرات التأخير>١٥": lt15_count,
+                    "قيمة التأخير ": lt15_val,
+                    "عدد مرات التأخير ١٥<": b15_30_count,
+                    "قيمة التأخير  ": b15_30_val,
+                    "عدد مرات التأخير ٣٠<": gt30_count,
+                    "قيمة التأخير   ": gt30_val,
+                    "اجمالي خصم التأخير": total_late_ded,
+                    "خصم المخالفات": round(violations_ded),
+                    "الراتب مع خصم التاخيرات": sal_with_late_ded,
+                    "صافى الراتب": net_salary
+                })
+
+            df_payroll_final = pd.DataFrame(payroll_rows)
+
+            daily_export = daily_merged[[
+                "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض", "اليوم",
+                "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات",
+                "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية",
+                "الحالة_النهائية", "ملاحظات_العذر"
+            ]].copy().rename(columns={"تاريخ_العرض": "التاريخ"})
+
+            daily_export["نسبة_الخصم_من_اليومية"] = (
+                (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
+            )
+
+            excel_bytes = build_formatted_payroll_excel(df_payroll_final, daily_export)
+            st.session_state.approved_snapshot = {
+                "payroll_df": df_payroll_final,
+                "excel_bytes": excel_bytes,
+                "file_name": f"مسير_الرواتب_{year_val}_{month_val:02d}.xlsx"
+            }
+            st.session_state.payroll_approved = True
 
         # ==========================================
-        # 4. بناء مسير الرواتب (نفس الأعمدة تماماً مع إصلاح الحساب)
+        # 4. عرض مسير الرواتب النهائي بعد الاعتماد
         # ==========================================
-        payroll_rows = []
-        for _, emp in df_employees.iterrows():
-            eid = str(emp["رقم_البصمة"]).strip()
-            emp_days = daily_merged[daily_merged["رقم_البصمة"] == eid]
-
-            basic_sal = float(emp["الراتب_الاساسي"])
-            trans_allow = float(emp["بدل_مواصلات"])
-            house_allow = float(emp["بدل_سكن"])
-            violations_ded = float(emp["خصم_المخالفات"])
-
-            total_entitled = basic_sal + trans_allow + house_allow
-            daily_wage = round(total_entitled / month_days_divisor)
-
-            if eid in exempt_abs_ids:
-                abs_days = 0
-                abs_val = 0
-            else:
-                abs_days = int((emp_days["الحالة_النهائية"] == "غياب بدون عذر").sum())
-                abs_val = round(abs_days * daily_wage * ABSENCE_MULTIPLIER)
-
-            if eid in exempt_late_ids:
-                lt15_count, lt15_val = 0, 0
-                b15_30_count, b15_30_val = 0, 0
-                gt30_count, gt30_val = 0, 0
-                total_late_ded = 0
-            else:
-                lt15_df = emp_days[emp_days["فئة_التأخير"] == "lt15"]
-                lt15_count = int(len(lt15_df))
-                lt15_val = int(round((lt15_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
-
-                b15_30_df = emp_days[emp_days["فئة_التأخير"] == "15to30"]
-                b15_30_count = int(len(b15_30_df))
-                b15_30_val = int(round((b15_30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
-
-                gt30_df = emp_days[emp_days["فئة_التأخير"] == "gt30"]
-                gt30_count = int(len(gt30_df))
-                gt30_val = int(round((gt30_df["نسبة_الخصم_من_اليومية"] * daily_wage).sum()))
-
-                total_late_ded = lt15_val + b15_30_val + gt30_val
-
-            sal_with_late_ded = round(total_entitled - abs_val - total_late_ded - violations_ded)
-            net_salary = round(total_entitled - abs_val - total_late_ded - violations_ded)
-
-            payroll_rows.append({
-                "اسم الموظفة": emp["اسم_الموظفة_بالعربي"],
-                "الوظيفة": emp["الوظيفة"],
-                "الراتب الاساسي": round(basic_sal),
-                "عدد ايام الشهر": int(month_days_divisor),
-                "بدل مواصلات": round(trans_allow),
-                "بدل سكن": round(house_allow),
-                "إجمالى المستحق": round(total_entitled),
-                "الأجر اليومى": daily_wage,
-                "عدد أيام الغياب": abs_days,
-                "قيمة الغياب": abs_val,
-                "عدد مرات التأخير>١٥": lt15_count,
-                "قيمة التأخير ": lt15_val,
-                "عدد مرات التأخير ١٥<": b15_30_count,
-                "قيمة التأخير  ": b15_30_val,
-                "عدد مرات التأخير ٣٠<": gt30_count,
-                "قيمة التأخير   ": gt30_val,
-                "اجمالي خصم التأخير": total_late_ded,
-                "خصم المخالفات": round(violations_ded),
-                "الراتب مع خصم التاخيرات": sal_with_late_ded,
-                "صافى الراتب": net_salary
-            })
-
-        df_payroll_final = pd.DataFrame(payroll_rows)
-
-        daily_export = daily_merged[[
-            "رقم_البصمة", "اسم_الموظفة", "تاريخ_العرض", "اليوم",
-            "وقت_الحضور", "وقت_الانصراف", "عدد_البصمات",
-            "دقائق_التأخير", "ترتيب_التأخير", "نسبة_الخصم_من_اليومية",
-            "الحالة_النهائية", "ملاحظات_العذر"
-        ]].copy().rename(columns={"تاريخ_العرض": "التاريخ"})
-
-        daily_export["نسبة_الخصم_من_اليومية"] = (
-            (daily_export["نسبة_الخصم_من_اليومية"] * 100).round(0).astype(int).astype(str) + "%"
-        )
-
-        st.subheader("4️⃣ مسير الرواتب النهائي")
-        st.dataframe(df_payroll_final, use_container_width=True)
-
-        excel_bytes = build_formatted_payroll_excel(df_payroll_final, daily_export)
-
-        st.download_button(
-            label="📥 تحميل مسير الرواتب المنسق (Excel)",
-            data=excel_bytes,
-            file_name=f"مسير_الرواتب_{year_val}_{month_val:02d}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary"
-        )
+        if st.session_state.payroll_approved and st.session_state.approved_snapshot is not None:
+            snap = st.session_state.approved_snapshot
+            st.subheader("4️⃣ مسير الرواتب النهائي (معتمد)")
+            st.dataframe(snap["payroll_df"], use_container_width=True)
+            st.download_button(
+                label="📥 تحميل مسير الرواتب المنسق (Excel)",
+                data=snap["excel_bytes"],
+                file_name=snap["file_name"],
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary"
+            )
+        else:
+            st.info("🔒 لم يتم تنفيذ الحساب النهائي للرواتب بعد. فعّلي الإقرار ثم اضغطي على (اعتماد وتنفيذ الحساب النهائي للرواتب).")
 
     except Exception as e:
         st.error(f"حدث خطأ أثناء معالجة ملف البصمة: {e}")
